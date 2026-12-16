@@ -1,197 +1,129 @@
 # ITS — Intelligent Transportation Systems
 
-**Community-powered road incident reporting and real-time traffic awareness.**
+**Real-time, community-verified road incident intelligence, route-aware hazard alerts, and municipal dispatch coordination.**
 
-ITS helps road users share what is happening around them, validate reports with
-local knowledge, and get timely information to make safer travel decisions. It
-also gives traffic and emergency operations teams a view of incident activity,
-hotspots, and safety trends.
+ITS combines citizen reporting, two-stage AI + proximity verification, live spatial updates, and an official operations portal into a resilient Progressive Web App backed by FastAPI and MongoDB.
 
-## What ITS offers
+---
 
-| Capability | How it helps |
+## Core Capabilities
+
+| Feature | Description |
 | --- | --- |
-| **Live incident map** | Explore active reports by location, category, severity, and confidence; open an incident for its details and status. |
-| **Evidence-based reporting** | Submit a road issue with its location, severity, description, and photo or video evidence. Nearby reports of the same type are surfaced to help reduce duplicates. |
-| **Community verification** | Confirm or dispute incidents. Community input and other report signals contribute to an incident confidence score. |
-| **Nearby emergency radar** | Bring nearby emergency reports to a signed-in user's attention so they can quickly review and verify what is happening. |
-| **Real-time alerts** | Receive in-app updates and browser notifications for new or resolved incidents. Web Push can extend alerts to supported browsers and devices. |
-| **Safety analytics** | Review incident heatmaps, hotspots, corridors, and trends; export corridor analysis as CSV. |
-| **Authority operations** | Provide a dedicated operations portal for authority users to review incidents and coordinate response. |
-| **Personal workspace** | Manage reports, profile, settings, and favorite locations from one account. |
+| **Live Map & Dynamic Telemetry** | Interactive Leaflet incident map with category/severity filters, smart camera follow that pauses during manual panning, and live KPI stats (`/app/dashboard`, `/app/live-map`). |
+| **Evidence-Based Reporting & Privacy** | Duplicate detection within `100m` (automatic corroboration), category-tuned auto-expiry, and automatic EXIF/GPS metadata stripping + `<=1280px` image normalization on client and backend (`/app/report`). |
+| **Route-Aware Polyline Alerts** | Monitors saved commute polylines within a `450m` corridor to surface dashboard alerts, live map hazard badges, and real-time corridor notifications (`/app/favorites`). |
+| **Two-Stage Verification & Audit Trail** | Stage-1 media authenticity screening (Gemini Vision with Pillow/heuristic fallback, `>=70%` threshold) unlocks `1,000m` geofenced crowd voting, community consensus resolution (`>=3` votes), and a timestamped incident audit log (`/app/incidents/:id`). |
+| **City-Agnostic Corridor Analytics** | Dynamic `<=1.5 km` spatial hotspot clustering, danger scoring, municipal action recommendations, heatmaps, and CSV exports generated directly from geo-tagged incidents (`/app/analytics`). |
+| **Authority Command Portal** | Role-verified operations dashboard with 5-minute inactivity lock verified via server-side passkey API (`/api/auth/unlock-console`), dispatch status transitions, and EXIF-stripped clearance proof photos (`/authority`). |
+| **Offline PWA & Web Push** | Service worker app-shell/OSM tile caching (`public/sw.js`), IndexedDB offline report queue with automatic reconnect sync, WebSocket/SSE live feeds, and VAPID push alerts with lockscreen actions. |
 
-## How it works
+---
 
-1. **Report:** A road user submits an incident with a location and supporting
-   media.
-2. **Assess:** The service records the report and evaluates available evidence.
-   Configure `GEMINI_API_KEY` to enable AI-assisted media assessment.
-3. **Corroborate:** Other users can confirm or dispute the incident; confidence
-   is updated using report and verification signals.
-4. **Respond:** Users see updates in the app, while authority users can review
-   the incident through the operations experience.
-5. **Learn:** Analytics surface patterns in hotspots, corridors, and incident
-   trends.
+## Tech Stack & Architecture
 
-## Screens and routes
+- **Frontend:** React 19, React Router 7, Vite 8, Leaflet (`react-leaflet`, `leaflet.heat`), Lucide React, Oxlint.
+- **Backend:** FastAPI, Uvicorn, Motor (async MongoDB driver with `mongomock-motor` fallback for offline local dev), Pydantic v2, HTTPX, Pillow, Passlib/bcrypt, Python-JOSE (JWT), PyWebPush.
+- **Performance & Reliability:** Batched `$in` MongoDB queries (no N+1 per-incident verification lookups), startup collection indexes, non-blocking `httpx.AsyncClient` and `run_in_threadpool` offloading, and IP sliding-window rate limiting (`429` + `Retry-After`).
+- **Security Model:** Strict bcrypt password verification (`DEMO_MODE=false` by default), role-based authority checks backed by `db.authorities` / `db.users`, server-enforced identity (`payload.user_id` ignored on verification), and environment-managed `JWT_SECRET` & `AUTHORITY_PASSKEYS`.
 
-| Route | Experience |
-| --- | --- |
-| `/` | Product landing page |
-| `/login`, `/register` | Account access |
-| `/authority` | Authority operations portal |
-| `/app/dashboard` | Dashboard and live incident map |
-| `/app/live-map` | Live map |
-| `/app/report` | Incident reporting |
-| `/app/incidents/:id` | Incident details and verification |
-| `/app/nearby` | Nearby incidents |
-| `/app/reports` | Your submitted reports |
-| `/app/analytics` | Hotspots and safety trends |
-| `/app/notifications` | Notifications |
-| `/app/favorites` | Favorite locations |
-| `/app/profile`, `/app/settings` | Profile and preferences |
+---
 
-Routes under `/app` require a signed-in session. The API also provides
-authentication, incident, user, verification, location-search, and notification
-endpoints. Open `/docs` on a running backend for the full interactive API
-reference.
+## Quick Start
 
-## Built with
+### Prerequisites
+- **Node.js** `22+` (or `20.19+`)
+- **Python** `3.12`
+- **MongoDB** (Atlas or local instance for persistence; falls back automatically to in-memory `mongomock-motor` in development)
 
-- **Frontend:** React 19, React Router, Vite 8, Leaflet / React Leaflet
-- **API:** FastAPI and Uvicorn
-- **Data:** MongoDB via Motor (async MongoDB driver)
-- **Browser capabilities:** WebSocket/SSE live updates, service worker, Web Push
+### Setup & Run
 
-The UI and API are organized as a single project. Vite proxies `/api` requests
-and WebSocket connections to the local FastAPI service during development.
-MongoDB is recommended for persistent data; if it is unavailable, the backend
-uses an in-memory mock database that is reset when the service restarts.
+```powershell
+# 1. Install frontend dependencies
+npm install
 
-## Run locally
+# 2. Create Python environment and install backend packages
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1        # macOS/Linux: source .venv/bin/activate
+python -m pip install -r backend\requirements.txt
 
-### Requirements
+# 3. Configure backend environment variables
+Copy-Item backend\.env.example backend\.env
+# Edit backend/.env to set a strong JWT_SECRET and comma-separated AUTHORITY_PASSKEYS
+```
 
-- Node.js 20.19+ or 22.12+
-- Python 3.12
-- MongoDB for data that should persist between backend restarts
+Start the API and frontend in separate terminals from the repository root:
 
-Run the following from the project directory (the directory containing
-`package.json`).
+```powershell
+# Terminal 1 — FastAPI backend (http://127.0.0.1:8000, Swagger docs at /docs)
+uvicorn backend.main:app --reload --port 8000
 
-1. Install frontend packages:
+# Terminal 2 — Vite dev server (http://127.0.0.1:5173, proxies /api/* and WS to :8000)
+npm run dev
+```
 
-   ```bash
-   npm install
-   ```
-
-2. Create a Python environment and install backend packages:
-
-   ```powershell
-   py -3.12 -m venv .venv
-   .venv\Scripts\Activate.ps1
-   python -m pip install -r backend\requirements.txt
-   ```
-
-   On macOS or Linux, create the environment with
-   `python3.12 -m venv .venv`, activate it with
-   `source .venv/bin/activate`, then install the same requirements file.
-
-3. Optionally create `backend/.env` from the example. This is only needed when
-   changing the defaults:
-
-   ```powershell
-   Copy-Item backend\.env.example backend\.env
-   ```
-
-4. Start the API and frontend in separate terminals:
-
-   ```powershell
-   # Terminal 1
-   uvicorn backend.main:app --reload --port 8000
-
-   # Terminal 2
-   npm run dev
-   ```
-
-   The frontend is at <http://127.0.0.1:5173>, the API is at
-   <http://127.0.0.1:8000>, and interactive API docs are at
-   <http://127.0.0.1:8000/docs>. The backend seeds initial data on startup.
-   Alternatively, `npm run backend` starts the API with Uvicorn reload.
+---
 
 ## Configuration
 
-Backend settings are read from `backend/.env`. See
-[`backend/.env.example`](backend/.env.example).
+See [`.env.example`](.env.example) and [`backend/.env.example`](backend/.env.example) for full templates.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MONGO_URI` | `mongodb://localhost:27017` | MongoDB connection string |
-| `MONGO_DB` | `its_db` | MongoDB database name |
-| `FRONTEND_URL` | `http://localhost:5173` | Additional allowed frontend origin for CORS |
-| `GEMINI_API_KEY` | — | Optional key for AI-assisted incident media assessment |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Generated if omitted | Web Push keys; set both in production to keep subscriptions valid across restarts |
-| `VAPID_CLAIM_EMAIL` | ITS support address | Contact included with Web Push requests |
+| `MONGO_DB` | `its_db` | Target MongoDB database name |
+| `JWT_SECRET` | Ephemeral in dev; **required in prod** | Signing key for JWT session tokens |
+| `AUTHORITY_PASSKEYS` | — | Comma-separated server passkeys for Authority Portal elevation & console unlock |
+| `DEMO_MODE` | `false` | Enables ephemeral guest citizen demo logins when `true` |
+| `FRONTEND_URL` | `http://localhost:5173` | Additional allowed CORS origin |
+| `GEMINI_API_KEY` | — | Optional Gemini Vision API key for media screening |
+| `VAPID_PUBLIC_KEY` / `PRIVATE_KEY` | Auto-generated in dev | Web Push keys (set statically in production) |
+| `VITE_API_URL` | *(uses Vite/Vercel proxy)* | Optional explicit backend origin (without `/api`) |
 
-The frontend optionally accepts `VITE_API_URL` as the API origin, without an
-`/api` suffix. In development, it uses the Vite proxy. The included Vercel
-configuration rewrites `/api` requests to the deployed Render API.
+---
 
-Use a persistent MongoDB service in production. Keep database credentials and
-API keys in the hosting provider's environment settings; the in-memory
-fallback is for development only.
+## Commands, Tests & CI
 
-## Development commands
-
-| Command | Description |
+| Command | Purpose |
 | --- | --- |
-| `npm run dev` | Start the Vite development server |
-| `npm run backend` | Start the FastAPI backend with reload |
-| `npm run build` | Build the frontend into `dist/` |
-| `npm run preview` | Preview the production frontend build |
-| `npm run lint` | Run Oxlint |
+| `npm run dev` | Start Vite frontend dev server (`127.0.0.1:5173`) |
+| `npm run backend` | Start FastAPI backend with reload (`127.0.0.1:8000`) |
+| `npm run lint` | Run Oxlint across `src/` |
+| `npm run build` | Build production frontend bundle to `dist/` |
+| `pytest tests/ -v` | Run all backend & Node-backed integration tests |
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) automatically runs `npm run lint`, `npm run build`, and `pytest tests/ -v` on pushes and pull requests to `main`.
+
+---
 
 ## Deployment
 
-### Frontend on Vercel
+- **Frontend (Vercel):** Uses [`vercel.json`](vercel.json) to rewrite `/api/*` requests to the deployed Render API and serve SPA routes cleanly (`npm run build` → `dist/`).
+- **Backend (Render / ASGI):** Deploy from repository root with `uvicorn backend.main:app --host 0.0.0.0 --port $PORT` and set `MONGO_URI`, `MONGO_DB`, `JWT_SECRET`, `AUTHORITY_PASSKEYS`, and `FRONTEND_URL`.
 
-Set the project root to this directory (the one containing `package.json`):
+For full backend endpoint documentation, see [`BACKEND.md`](BACKEND.md).
 
-- Install command: `npm install`
-- Build command: `npm run build`
-- Output directory: `dist`
+---
 
-[`vercel.json`](vercel.json) rewrites API calls to the configured Render API
-and routes frontend paths to `index.html`. For a different backend, update the
-API rewrite target or set `VITE_API_URL`.
-
-### Backend
-
-Deploy the FastAPI service from this directory with:
-
-```bash
-uvicorn backend.main:app --host 0.0.0.0 --port $PORT
-```
-
-Set `MONGO_URI`, `MONGO_DB`, and `FRONTEND_URL` in the hosting environment.
-`FRONTEND_URL` should be the deployed frontend origin. Configure the optional
-AI and Web Push variables if those capabilities are required.
-
-## Project structure
+## Project Structure
 
 ```text
+.github/workflows/ci.yml   CI workflow (Oxlint, Vite build, Pytest)
 backend/
-  main.py                 FastAPI app, lifecycle, CORS, and realtime endpoints
-  database.py             MongoDB connection configuration
-  routers/                Auth, incidents, users, location, verification, notifications
-  services/               Incident confidence and Web Push services
+  main.py                  FastAPI app, lifespan seeding/indexes, CORS, WebSocket route
+  auth.py                  Bcrypt hashing, JWT validation, authority guards
+  database.py              Motor client, batch `$in` helpers, startup indexes
+  schemas.py               Pydantic request/response models & serializer helpers
+  routers/                 Auth, incidents, location, notifications, users, verifications
+  services/                Confidence/EXIF sanitizer, Web Push dispatcher, rate limiter
+public/sw.js               Service worker (app shell/tile caching, sync & Web Push)
 src/
-  App.jsx                 Frontend route table
-  api/                    API client and feature API modules
-  components/             Shared UI and feature components
-  context/                Auth, location, and realtime state
-  pages/                  Route-level screens
-  services/               Browser storage and push notification helpers
-  data/mockData.js        Frontend sample data and display constants
-public/sw.js              Service worker for browser notifications
+  App.jsx                  Route definitions & lazy-loaded code splits
+  api/                     HTTP client and domain API wrappers
+  components/              Map, analytics, reporting, verification, profile & layout UI
+  context/                 Auth, location & realtime providers + dedicated hooks
+  pages/                   Landing, auth, authority portal & protected app pages
+  services/                IndexedDB offline queue, favorites & polyline alerts, push helpers
+  utils/                   Client-side EXIF stripping & image/video media helpers
+tests/                     Backend API, security, performance & Node unit test suite
 ```
