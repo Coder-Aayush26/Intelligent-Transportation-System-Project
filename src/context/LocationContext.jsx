@@ -30,6 +30,11 @@ export function LocationProvider({ children }) {
   const { user, isLoggedIn } = useAuth();
   const watchIdRef = useRef(null);
   const lastSavedCoordsRef = useRef({ lat: null, lng: null, time: 0 });
+  const lastGeocodedRef = useRef({ lat: null, lng: null, label: '' });
+  const hasInitializedRef = useRef(false);
+  const wasLoggedInRef = useRef(false);
+  const [recenterNonce, setRecenterNonce] = useState(0);
+
   const [deviceLocation, setDeviceLocation] = useState(() => {
     try {
       const lat = parseFloat(sessionStorage.getItem('its_device_lat') || sessionStorage.getItem('its_lat') || '');
@@ -73,6 +78,10 @@ export function LocationProvider({ children }) {
   });
 
   const locatingRef = useRef(false);
+  const deviceLocationRef = useRef(deviceLocation);
+  useEffect(() => {
+    deviceLocationRef.current = deviceLocation;
+  }, [deviceLocation]);
 
   // Big post-auth dialog state
   const [isLocationPromptOpen, setIsLocationPromptOpen] = useState(false);
@@ -111,7 +120,7 @@ export function LocationProvider({ children }) {
   const requestDeviceLocation = useCallback((force = false) => {
     return new Promise((resolve, reject) => {
       if (!force && locatingRef.current) {
-        if (deviceLocation) return resolve(deviceLocation);
+        if (deviceLocationRef.current) return resolve(deviceLocationRef.current);
         return reject(new Error('Location request already in progress'));
       }
       locatingRef.current = true;
@@ -135,15 +144,23 @@ export function LocationProvider({ children }) {
         setPermissionState('granted');
         setLocationError(null);
 
-        // Reverse-geocode to get friendly locality name
-        let localityName = `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`;
-        try {
-          const rev = await reverseGeocode(latitude, longitude);
-          if (rev?.displayName) {
-            localityName = rev.locality || rev.city || rev.displayName.split(',')[0];
+        // Reuse cached locality name if we already reverse-geocoded within 100m
+        let localityName = lastGeocodedRef.current.label || `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`;
+        const geoDist =
+          lastGeocodedRef.current.lat != null && lastGeocodedRef.current.lng != null
+            ? haversineMeters(lastGeocodedRef.current.lat, lastGeocodedRef.current.lng, latitude, longitude)
+            : Infinity;
+
+        if (force || !lastGeocodedRef.current.label || geoDist >= 100) {
+          try {
+            const rev = await reverseGeocode(latitude, longitude);
+            if (rev?.displayName) {
+              localityName = rev.locality || rev.city || rev.displayName.split(',')[0];
+              lastGeocodedRef.current = { lat: latitude, lng: longitude, label: localityName };
+            }
+          } catch {
+            // fallback
           }
-        } catch {
-          // fallback
         }
 
         const devLoc = {
@@ -154,7 +171,17 @@ export function LocationProvider({ children }) {
           permissionState: 'granted',
         };
 
-        setDeviceLocation(devLoc);
+        // Ignore sub-25m stationary GPS drift unless forced or initial acquisition
+        const prevDev = deviceLocationRef.current;
+        const devMovedMeters =
+          prevDev?.lat != null && prevDev?.lng != null
+            ? haversineMeters(prevDev.lat, prevDev.lng, latitude, longitude)
+            : Infinity;
+
+        if (force || !prevDev || devMovedMeters >= 25) {
+          deviceLocationRef.current = devLoc;
+          setDeviceLocation(devLoc);
+        }
 
         try {
           sessionStorage.setItem('its_device_lat', String(latitude));
@@ -166,10 +193,16 @@ export function LocationProvider({ children }) {
           // ignore
         }
 
-        // If the user hasn't explicitly locked onto a custom search or if force is true,
-        // center the selected location on the new device location
+        // Only update selectedLocation when explicitly forced or not yet locked onto a custom search
         setSelectedLocation((prev) => {
           if (force || !prev.isCustom) {
+            const prevDist =
+              prev?.lat != null && prev?.lng != null
+                ? haversineMeters(prev.lat, prev.lng, latitude, longitude)
+                : Infinity;
+            if (!force && prevDist < 25 && prev?.label === localityName) {
+              return prev;
+            }
             sessionStorage.removeItem('its_selected_loc');
             return {
               lat: latitude,
@@ -181,7 +214,20 @@ export function LocationProvider({ children }) {
           return prev;
         });
 
-        syncLocationWithBackend(latitude, longitude);
+        if (force) {
+          setRecenterNonce((n) => n + 1);
+        }
+
+        const now = Date.now();
+        const lastSaved = lastSavedCoordsRef.current;
+        const savedDist =
+          lastSaved.lat != null && lastSaved.lng != null
+            ? haversineMeters(lastSaved.lat, lastSaved.lng, latitude, longitude)
+            : Infinity;
+        if (force || lastSaved.lat == null || savedDist >= 50 || now - lastSaved.time >= 60000) {
+          lastSavedCoordsRef.current = { lat: latitude, lng: longitude, time: now };
+          syncLocationWithBackend(latitude, longitude);
+        }
         resolve(devLoc);
       };
 
@@ -223,15 +269,21 @@ export function LocationProvider({ children }) {
         { timeout: 5000, maximumAge: 30000, enableHighAccuracy: true }
       );
     });
-  }, [deviceLocation, syncLocationWithBackend]);
+  }, [syncLocationWithBackend]);
 
-  // Eagerly query and fetch real GPS location on mount
+  // Eagerly query and fetch real GPS location ONCE on mount
   useEffect(() => {
+    if (hasInitializedRef.current) return;
+    hasInitializedRef.current = true;
+
+    let permStatus = null;
     if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
       navigator.permissions.query({ name: 'geolocation' }).then((status) => {
+        permStatus = status;
         setPermissionState(status.state);
-        // Automatically request real device location
-        requestDeviceLocation(false).catch(() => {});
+        if (status.state !== 'denied') {
+          requestDeviceLocation(false).catch(() => {});
+        }
         status.onchange = () => {
           setPermissionState(status.state);
           if (status.state === 'granted') {
@@ -244,39 +296,41 @@ export function LocationProvider({ children }) {
     } else {
       requestDeviceLocation(false).catch(() => {});
     }
+
+    return () => {
+      if (permStatus) permStatus.onchange = null;
+    };
   }, [requestDeviceLocation]);
 
-  // If already authenticated and cached location exists, sync to database on mount
+  // On login transition: sync cached coords or trigger prompt / one-time silent refresh
   useEffect(() => {
-    if (isLoggedIn) {
-      const savedLat = parseFloat(sessionStorage.getItem('its_device_lat') || '');
-      const savedLng = parseFloat(sessionStorage.getItem('its_device_lng') || '');
-      if (!isNaN(savedLat) && !isNaN(savedLng)) {
-        syncLocationWithBackend(savedLat, savedLng);
-      }
+    if (!isLoggedIn) {
+      wasLoggedInRef.current = false;
+      return;
     }
-  }, [isLoggedIn, syncLocationWithBackend]);
+    if (wasLoggedInRef.current) return;
+    wasLoggedInRef.current = true;
 
-  // On authentication change: trigger post-auth prompt or silent refresh
-  useEffect(() => {
-    if (!isLoggedIn) return;
+    const savedLat = parseFloat(sessionStorage.getItem('its_device_lat') || '');
+    const savedLng = parseFloat(sessionStorage.getItem('its_device_lng') || '');
+    if (!isNaN(savedLat) && !isNaN(savedLng)) {
+      syncLocationWithBackend(savedLat, savedLng);
+    }
 
-    // Check if user already dismissed the prompt in this browser session
     const isDismissed = sessionStorage.getItem('its_loc_prompt_dismissed') === '1';
-
-    // If permission was already granted previously, refresh coordinates silently without modal
     if (permissionState === 'granted' || sessionStorage.getItem('its_device_lat')) {
-      requestDeviceLocation(false).catch(() => {});
+      if (!deviceLocationRef.current) {
+        requestDeviceLocation(false).catch(() => {});
+      }
       return;
     }
 
-    // If permission has not been resolved and not dismissed in this session, open big dialog
-    if (!isDismissed && permissionState !== 'granted') {
+    if (!isDismissed) {
       setIsLocationPromptOpen(true);
     }
-  }, [isLoggedIn, permissionState, requestDeviceLocation]);
+  }, [isLoggedIn, permissionState, requestDeviceLocation, syncLocationWithBackend]);
 
-  // Continuously watch position & track live GPS coordinates
+  // Continuously watch position so the blue dot tracks real movement (filtering stationary GPS drift)
   useEffect(() => {
     if (typeof window === 'undefined' || !navigator.geolocation) return;
 
@@ -286,25 +340,50 @@ export function LocationProvider({ children }) {
         setPermissionState('granted');
         setLocationError(null);
 
-        setDeviceLocation((prev) => ({
-          ...(prev || {}),
+        const prevDev = deviceLocationRef.current;
+        const moveMeters =
+          prevDev?.lat != null && prevDev?.lng != null
+            ? haversineMeters(prevDev.lat, prevDev.lng, latitude, longitude)
+            : Infinity;
+
+        // Filter out < 25m stationary GPS/Wi-Fi jitter so downstream queries and blue dot stay steady
+        if (prevDev && moveMeters < 25) {
+          return;
+        }
+
+        const updatedDev = {
+          ...(prevDev || {}),
           lat: latitude,
           lng: longitude,
           accuracy: accuracy || 0,
           permissionState: 'granted',
-        }));
+        };
+        deviceLocationRef.current = updatedDev;
+        setDeviceLocation(updatedDev);
 
-        setSelectedLocation((prev) => {
-          if (!prev || !prev.isCustom) {
-            return {
-              ...(prev || {}),
-              lat: latitude,
-              lng: longitude,
-              isCustom: false,
-            };
-          }
-          return prev;
-        });
+        try {
+          sessionStorage.setItem('its_device_lat', String(latitude));
+          sessionStorage.setItem('its_device_lng', String(longitude));
+          sessionStorage.setItem('its_lat', String(latitude));
+          sessionStorage.setItem('its_lng', String(longitude));
+        } catch {
+          // ignore
+        }
+
+        // Only populate selectedLocation on initial GPS acquisition; never yank user away while browsing
+        if (!prevDev) {
+          setSelectedLocation((prev) => {
+            if (!prev || !prev.isCustom) {
+              return {
+                ...(prev || {}),
+                lat: latitude,
+                lng: longitude,
+                isCustom: false,
+              };
+            }
+            return prev;
+          });
+        }
 
         if (isLoggedIn) {
           const now = Date.now();
@@ -313,9 +392,9 @@ export function LocationProvider({ children }) {
           const distMeters =
             last.lat != null && last.lng != null
               ? haversineMeters(last.lat, last.lng, latitude, longitude)
-              : 999999;
+              : Infinity;
 
-          if (last.lat == null || distMeters >= 10 || timeElapsed >= 20000) {
+          if (last.lat == null || distMeters >= 50 || timeElapsed >= 60000) {
             lastSavedCoordsRef.current = { lat: latitude, lng: longitude, time: now };
             syncLocationWithBackend(latitude, longitude);
           }
@@ -326,7 +405,7 @@ export function LocationProvider({ children }) {
           setPermissionState('denied');
         }
       },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 }
     );
 
     watchIdRef.current = watchId;
@@ -347,6 +426,7 @@ export function LocationProvider({ children }) {
       isCustom: true,
     };
     setSelectedLocation(newLoc);
+    setRecenterNonce((n) => n + 1);
     try {
       sessionStorage.setItem('its_selected_loc', JSON.stringify(newLoc));
     } catch {
@@ -360,18 +440,20 @@ export function LocationProvider({ children }) {
     } catch {
       // ignore
     }
-    if (deviceLocation) {
+    const devLoc = deviceLocationRef.current;
+    if (devLoc) {
       setSelectedLocation({
-        lat: deviceLocation.lat,
-        lng: deviceLocation.lng,
-        label: deviceLocation.locality || `${deviceLocation.lat.toFixed(4)}, ${deviceLocation.lng.toFixed(4)}`,
+        lat: devLoc.lat,
+        lng: devLoc.lng,
+        label: devLoc.locality || `${devLoc.lat.toFixed(4)}, ${devLoc.lng.toFixed(4)}`,
         isCustom: false,
       });
     }
+    setRecenterNonce((n) => n + 1);
     requestDeviceLocation(true).catch(() => {
       // error handled inside requestDeviceLocation
     });
-  }, [deviceLocation, requestDeviceLocation]);
+  }, [requestDeviceLocation]);
 
   const clearLocationError = useCallback(() => {
     setLocationError(null);
@@ -380,6 +462,7 @@ export function LocationProvider({ children }) {
   const value = {
     deviceLocation,
     selectedLocation,
+    recenterNonce,
     isLocating,
     locationError,
     permissionState,

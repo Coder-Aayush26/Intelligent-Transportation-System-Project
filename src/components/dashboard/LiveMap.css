@@ -692,3 +692,13 @@
   color: #dc2626;
   border-color: #fecaca;
 }
+
+
+.tool-btn-recenter-needed {
+  background: #eff6ff !important;
+  border-color: #3b82f6 !important;
+  color: #1d4ed8 !important;
+}
+.tool-btn-recenter-needed:hover {
+  background: #dbeafe !important;
+}

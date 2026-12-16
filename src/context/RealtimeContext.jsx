@@ -42,6 +42,10 @@ export function RealtimeProvider({ children }) {
   const reconnectTimeoutRef = useRef(null);
   const pingIntervalRef = useRef(null);
   const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
 
   // Register service worker for native Web Push notifications
   useEffect(() => {
@@ -138,7 +142,7 @@ export function RealtimeProvider({ children }) {
           });
           notif.onclick = () => {
             window.focus();
-            navigate(`/app/incidents/${inc.id}`);
+            navigateRef.current(`/app/incidents/${inc.id}`);
             notif.close();
           };
         } catch (err) {
@@ -164,7 +168,7 @@ export function RealtimeProvider({ children }) {
       ]);
       setTimeout(() => dismissToast(toastId), 6000);
     }
-  }, [dispatchEvent, dismissToast, navigate]);
+  }, [dispatchEvent, dismissToast]);
 
   // Connect via WebSockets, with SSE fallback
   useEffect(() => {

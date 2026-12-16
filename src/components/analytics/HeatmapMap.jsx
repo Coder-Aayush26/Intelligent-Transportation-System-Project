@@ -11,13 +11,16 @@ import './HeatmapMap.css';
  * Controller to smoothly animate the map when a specific corridor is clicked,
  * or automatically fly to the user's current GPS location on page load.
  */
-function MapFlyController({ target, zoom = 14, duration = 1.4 }) {
+function MapFlyController({ target, flyKey = null, zoom = 14, duration = 1.4 }) {
   const map = useMap();
+  const prevKeyRef = useRef(null);
   useEffect(() => {
-    if (target && target[0] && target[1]) {
+    const activeKey = flyKey ?? (target ? `${target[0]},${target[1]}` : null);
+    if (target && target[0] && target[1] && activeKey !== prevKeyRef.current) {
+      prevKeyRef.current = activeKey;
       map.flyTo(target, zoom, { duration });
     }
-  }, [target, zoom, duration, map]);
+  }, [target, flyKey, zoom, duration, map]);
   return null;
 }
 
@@ -160,10 +163,13 @@ export default function HeatmapMap({
     return null;
   }, [deviceLocation, selectedLocation, user]);
 
-  // If GPS is not acquired, request it automatically on mount
+  const hasRequestedLocRef = useRef(false);
+  // Request GPS once on mount if coordinates are not yet acquired
   useEffect(() => {
+    if (hasRequestedLocRef.current) return;
     if (!currentUserCoords && requestDeviceLocation) {
-      requestDeviceLocation(false);
+      hasRequestedLocRef.current = true;
+      requestDeviceLocation(false).catch(() => {});
     }
   }, [currentUserCoords, requestDeviceLocation]);
 
@@ -295,7 +301,7 @@ export default function HeatmapMap({
         {focusedLocation && <MapFlyController target={focusedLocation} zoom={14} />}
 
         {/* Manual fly-to controller for Locate Me button */}
-        {flyTarget && <MapFlyController target={flyTarget.coords} zoom={14} />}
+        {flyTarget && <MapFlyController target={flyTarget.coords} flyKey={flyTarget.key} zoom={14} />}
 
         {/* Current User Location Marker with Pulsing Radar Ring */}
         {currentUserCoords && (

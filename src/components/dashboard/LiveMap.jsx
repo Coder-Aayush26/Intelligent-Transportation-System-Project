@@ -1,9 +1,9 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { MapContainer, TileLayer, Marker, Popup, Circle, Polyline, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { 
-  Plus, Minus, Eye, EyeOff, Filter, RotateCcw, X, Check, Route, Maximize2, Edit3
+  Plus, Minus, Eye, EyeOff, Filter, RotateCcw, X, Check, Route, Maximize2, Edit3, LocateFixed
 } from 'lucide-react';
 import { mapLegend, CATEGORY_STYLES } from '../../data/mockData';
 import { useAppLocation } from '../../context/LocationContext';
@@ -76,26 +76,84 @@ const ROUTE_END_ICON = L.divIcon({
 });
 
 /**
- * Controller inside MapContainer to smoothly navigate the map when
- * coordinates change (e.g. searching "vadodara" or acquiring device GPS).
+ * Controller inside MapContainer to navigate the map ONLY on initial acquisition,
+ * explicit user search/re-center actions, or significant movement while follow mode is active.
  *
- * NOTE: When disabled (e.g. while inspecting a favorite route), it avoids
- * calling map.flyTo so that continuous device GPS updates do not snap the user away.
+ * Dragging or zooming manually pauses auto-follow so the user can freely pan/zoom
+ * without the camera snapping or shaking back to GPS.
  */
-function MapController({ center, zoom = 13, disabled = false }) {
+function MapController({
+  center,
+  zoom = 13,
+  disabled = false,
+  isFollowing = true,
+  recenterTrigger = 0,
+  onUserPanOrZoom,
+  onFollowRestored,
+}) {
   const map = useMap();
   const prevCenterRef = useRef(null);
+  const prevTriggerRef = useRef(recenterTrigger);
+  const isProgrammaticRef = useRef(false);
+  const pendingFollowRestoreRef = useRef(false);
+
+  useEffect(() => {
+    const handleDragStart = () => {
+      if (!isProgrammaticRef.current) {
+        onUserPanOrZoom?.();
+      }
+    };
+    const handleZoomStart = () => {
+      if (!isProgrammaticRef.current) {
+        onUserPanOrZoom?.();
+      }
+    };
+    const handleMoveEnd = () => {
+      isProgrammaticRef.current = false;
+      if (pendingFollowRestoreRef.current) {
+        pendingFollowRestoreRef.current = false;
+        onFollowRestored?.();
+      }
+    };
+
+    map.on('dragstart', handleDragStart);
+    map.on('zoomstart', handleZoomStart);
+    map.on('moveend', handleMoveEnd);
+    return () => {
+      map.off('dragstart', handleDragStart);
+      map.off('zoomstart', handleZoomStart);
+      map.off('moveend', handleMoveEnd);
+    };
+  }, [map, onUserPanOrZoom, onFollowRestored]);
 
   useEffect(() => {
     if (disabled) return;
     if (!center || isNaN(center[0]) || isNaN(center[1])) return;
 
-    const prev = prevCenterRef.current;
-    if (!prev || Math.abs(prev[0] - center[0]) > 0.0001 || Math.abs(prev[1] - center[1]) > 0.0001) {
-      prevCenterRef.current = center;
-      map.flyTo(center, zoom, { duration: 1.0 });
+    const isExplicitRecenter = prevTriggerRef.current !== recenterTrigger;
+    prevTriggerRef.current = recenterTrigger;
+
+    if (!isFollowing && !isExplicitRecenter) {
+      return;
     }
-  }, [center, zoom, map, disabled]);
+
+    const prev = prevCenterRef.current;
+    const movedMeters =
+      prev != null ? getDistanceMeters(prev[0], prev[1], center[0], center[1]) : Infinity;
+
+    if (!prev || isExplicitRecenter || (movedMeters != null && movedMeters >= 100)) {
+      prevCenterRef.current = center;
+      isProgrammaticRef.current = true;
+      if (isExplicitRecenter) {
+        pendingFollowRestoreRef.current = true;
+      }
+      const nextZoom =
+        !prev || (isExplicitRecenter && movedMeters != null && movedMeters > 2000)
+          ? zoom
+          : Math.max(map.getZoom(), 12);
+      map.flyTo(center, nextZoom, { duration: 0.85 });
+    }
+  }, [center, zoom, map, disabled, isFollowing, recenterTrigger]);
 
   return null;
 }
@@ -170,8 +228,14 @@ export default function LiveMap({
   const { 
     selectedLocation, 
     deviceLocation, 
+    recenterNonce,
+    requestDeviceLocation,
     resetToDeviceLocation 
   } = useAppLocation();
+
+  // Camera follow mode: pauses automatically whenever user drags or zooms the map
+  const [isFollowing, setIsFollowing] = useState(true);
+  const [manualRecenterCount, setManualRecenterCount] = useState(0);
 
   // Reference to Leaflet map instance captured from inside MapContainer
   const [mapInstance, setMapInstance] = useState(null);
@@ -324,7 +388,28 @@ export default function LiveMap({
     }
   };
 
-  const centerCoord = [selectedLocation.lat, selectedLocation.lng];
+  const centerCoord = useMemo(() => {
+    if (selectedLocation.isCustom) {
+      return [selectedLocation.lat, selectedLocation.lng];
+    }
+    if (deviceLocation?.lat != null && deviceLocation?.lng != null) {
+      return [deviceLocation.lat, deviceLocation.lng];
+    }
+    return [selectedLocation.lat, selectedLocation.lng];
+  }, [selectedLocation, deviceLocation]);
+
+  const handleUserPanOrZoom = useCallback(() => setIsFollowing(false), []);
+  const handleFollowRestored = useCallback(() => setIsFollowing(true), []);
+
+  const handleRecenterMap = () => {
+    setIsFollowing(true);
+    setManualRecenterCount((c) => c + 1);
+    if (selectedLocation.isCustom) {
+      resetToDeviceLocation();
+    } else if (!deviceLocation) {
+      requestDeviceLocation(true).catch(() => {});
+    }
+  };
 
   // Count active categories
   const activeCategoryCount = useMemo(() => {
@@ -461,12 +546,27 @@ export default function LiveMap({
             )}
           </button>
 
+          {/* Re-center on current GPS location (highlights when user panned away) */}
+          <button
+            type="button"
+            className={`map-tool-btn ${!isFollowing ? 'tool-btn-recenter-needed' : ''}`}
+            onClick={handleRecenterMap}
+            aria-label="Re-center map on location"
+            title={isFollowing ? 'Centered on location (drag map anytime to pan freely)' : 'Re-center map on your location'}
+          >
+            <LocateFixed size={15} />
+            <span className="map-tool-text">Re-center</span>
+          </button>
+
           {/* Zoom controls (safely invoking mapInstance without useMap hook) */}
           <div className="map-zoom-btns">
             <button
               type="button"
               className="map-ctrl-btn"
-              onClick={() => mapInstance?.zoomIn()}
+              onClick={() => {
+                setIsFollowing(false);
+                mapInstance?.zoomIn();
+              }}
               aria-label="Zoom in"
               title="Zoom in"
             >
@@ -475,7 +575,10 @@ export default function LiveMap({
             <button
               type="button"
               className="map-ctrl-btn"
-              onClick={() => mapInstance?.zoomOut()}
+              onClick={() => {
+                setIsFollowing(false);
+                mapInstance?.zoomOut();
+              }}
               aria-label="Zoom out"
               title="Zoom out"
             >
@@ -622,8 +725,16 @@ export default function LiveMap({
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           />
 
-          {/* Dynamic map center controller (disabled while inspecting a route to prevent snapping back to GPS) */}
-          <MapController center={centerCoord} zoom={13} disabled={Boolean(inspectedRoute)} />
+          {/* Dynamic map center controller (pauses immediately when user pans/zooms or inspects a route) */}
+          <MapController
+            center={centerCoord}
+            zoom={13}
+            disabled={Boolean(inspectedRoute)}
+            isFollowing={isFollowing}
+            recenterTrigger={recenterNonce + manualRecenterCount}
+            onUserPanOrZoom={handleUserPanOrZoom}
+            onFollowRestored={handleFollowRestored}
+          />
 
           {/* Automatic fit bounds controller (frames bounds once per route selection) */}
           {routePolyline.length > 0 && (
