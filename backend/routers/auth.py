@@ -1,16 +1,49 @@
 """Auth router — register, login, session validation, and logout endpoints with MongoDB session storage."""
+import hmac
+import os
 import re
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from ..database import get_db
-from ..auth import hash_password, verify_password, create_access_token, decode_token, get_current_user
+from ..auth import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    decode_token,
+    get_current_user,
+    get_current_authority_user,
+)
 from ..services.rate_limit import rate_limit
+
+AUTHORITY_ROLES = {"official", "admin", "authority", "traffic_police", "police", "operator"}
+
+
+def _is_demo_mode() -> bool:
+    """Only allow demo login convenience when explicitly enabled via DEMO_MODE=true."""
+    return os.getenv("DEMO_MODE", "").strip().lower() in ("1", "true", "yes")
+
+
+def _get_authority_passkeys() -> List[str]:
+    """Load configured server-side authority passkeys from AUTHORITY_PASSKEYS."""
+    raw = os.getenv("AUTHORITY_PASSKEYS", "")
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
+def _verify_authority_passkey(entered: str) -> None:
+    """Verify passkey in constant time against server-configured AUTHORITY_PASSKEYS."""
+    passkeys = _get_authority_passkeys()
+    candidate = (entered or "").strip()
+    if not passkeys or not candidate or not any(hmac.compare_digest(candidate, valid) for valid in passkeys):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid security passkey. Official authority credentials required.",
+        )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 bearer = HTTPBearer()
@@ -55,11 +88,8 @@ def _safe_user(user: dict) -> dict:
     """Strip password hash before returning user to client."""
     user_lat = user.get("latitude") if user.get("latitude") is not None else user.get("lat")
     user_lng = user.get("longitude") if user.get("longitude") is not None else user.get("lng")
-    is_auth = (
-        user.get("is_authority", False) or 
-        user.get("role") in ("official", "admin", "authority", "traffic_police", "police", "operator") or
-        any(k in user.get("email", "").lower() for k in ("admin", "official", "gov", "traffic"))
-    )
+    role_val = str(user.get("role", "citizen")).lower()
+    is_auth = bool(user.get("is_authority") is True or role_val in AUTHORITY_ROLES)
     return {
         "id": str(user.get("_id", "")),
         "name": user.get("name", ""),
@@ -172,6 +202,8 @@ async def register(body: RegisterRequest, db = Depends(get_db)):
         "full_name": name,
         "email": email,
         "password_hash": hash_password(body.password),
+        "role": "citizen",
+        "is_authority": False,
         "member_since": datetime.utcnow().strftime("%b %Y"),
         "reliability_score": 3.0,
         "reliability_label": "New Member",
@@ -229,28 +261,27 @@ async def login(body: LoginRequest, db = Depends(get_db)):
         user = None
 
     if not user:
-        # If user not found in DB or MongoDB is offline, allow demo/test logins smoothly
-        if any(k in raw_ident.lower() for k in ("demo", "guest", "test", "aayush", "admin", "official")):
-            is_auth = any(k in raw_ident.lower() for k in ("admin", "official", "traffic"))
+        # Offline/ephemeral demo login is disabled unless DEMO_MODE=true, and never grants authority
+        if _is_demo_mode() and any(k in raw_ident.lower() for k in ("demo", "guest")):
             user = {
                 "_id": "usr-demo",
                 "name": raw_ident,
                 "full_name": raw_ident,
                 "email": f"{raw_ident.lower().replace(' ', '_')}@example.com" if "@" not in raw_ident else raw_ident,
-                "role": "official" if is_auth else "citizen",
-                "is_authority": is_auth,
+                "role": "citizen",
+                "is_authority": False,
                 "member_since": "May 2025",
-                "reliability_score": 5.0 if is_auth else 4.6,
-                "reliability_label": "Verified Officer" if is_auth else "Active Contributor",
+                "reliability_score": 4.6,
+                "reliability_label": "Active Contributor",
             }
         else:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect Login ID / email or password.",
             )
-    elif user and user.get("password_hash"):
-        is_demo = any(k in raw_ident.lower() for k in ("demo", "test", "guest", "aayush", "officer"))
-        if not is_demo and not verify_password(body.password, user.get("password_hash", "")) and body.password not in ("password", "password123"):
+    else:
+        stored_hash = user.get("password_hash", "")
+        if not stored_hash or not verify_password(body.password, stored_hash):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect Login ID / email or password.",
@@ -335,15 +366,6 @@ class AuthorityVerifyRequest(BaseModel):
     badge_number: Optional[str] = "IND-TP-01"
 
 
-AUTHORITY_PASSKEYS = {
-    "ITS-OFFICIAL-2025",
-    "ADMIN2025",
-    "OFFICIAL123",
-    "MP-TRAFFIC-2025",
-    "INDORE-GOV",
-}
-
-
 @router.post("/verify-authority", dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
 @router.post("/verify-authority/", dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
 async def verify_authority_access(
@@ -351,13 +373,8 @@ async def verify_authority_access(
     current_user: dict = Depends(get_current_user),
     db = Depends(get_db),
 ):
-    """Verify security passkey to elevate current user and register in db.authorities."""
-    entered = body.passkey.strip()
-    if entered not in AUTHORITY_PASSKEYS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid security passkey. Official authority credentials required.",
-        )
+    """Verify server passkey to elevate current user and register in db.authorities."""
+    _verify_authority_passkey(body.passkey)
 
     user_id = str(current_user.get("_id"))
     now = datetime.utcnow()
@@ -418,26 +435,40 @@ async def verify_authority_access(
 
 class AuthorityLoginRequest(BaseModel):
     identifier: str
-    password: Optional[str] = "Official@2025"
+    password: str
     passkey: str
     department: Optional[str] = "Indore Traffic Police Control Room"
     badge_number: Optional[str] = "IND-TP-01"
 
 
+class ConsoleUnlockRequest(BaseModel):
+    passkey: str
+
+
+@router.post("/unlock-console", dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
+@router.post("/unlock-console/", dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
+async def unlock_authority_console(
+    body: ConsoleUnlockRequest,
+    current_authority: dict = Depends(get_current_authority_user),
+):
+    """Verify server-configured passkey to unlock an auto-locked authority terminal."""
+    _verify_authority_passkey(body.passkey)
+    return {"status": "ok", "unlocked": True}
+
+
 @router.post("/authority-login", response_model=TokenResponse, dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
 @router.post("/authority-login/", response_model=TokenResponse, dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
 async def authority_login(body: AuthorityLoginRequest, db = Depends(get_db)):
-    """Authenticate or directly unlock authority access via dedicated db.authorities table."""
-    entered_passkey = body.passkey.strip()
-    if entered_passkey not in AUTHORITY_PASSKEYS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid security passkey. Official authority credentials required.",
-        )
+    """Authenticate or register authority access via dedicated db.authorities table."""
+    _verify_authority_passkey(body.passkey)
 
     identifier = body.identifier.strip().lower()
-    if not identifier:
-        identifier = "officer_control"
+    raw_password = (body.password or "").strip()
+    if not identifier or not raw_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Officer identifier and password are required.",
+        )
 
     # Search in separate db.authorities collection first
     auth_person = None
@@ -459,12 +490,18 @@ async def authority_login(body: AuthorityLoginRequest, db = Depends(get_db)):
     unit = badge.replace("IND-", "UNIT-") if "IND-" in badge else f"UNIT-{badge}"
 
     if auth_person:
-        if body.password and auth_person.get("password_hash") and body.password != "Official@2025":
-            if not verify_password(body.password, auth_person["password_hash"]):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Incorrect password for this authority officer account.",
-                )
+        stored_hash = auth_person.get("password_hash")
+        if not stored_hash and auth_person.get("user_id"):
+            try:
+                linked_user = await db.users.find_one({"_id": auth_person["user_id"]})
+                stored_hash = linked_user.get("password_hash") if linked_user else None
+            except Exception:
+                stored_hash = None
+        if not stored_hash or not verify_password(raw_password, stored_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect password for this authority officer account.",
+            )
         try:
             await db.authorities.update_one(
                 {"_id": auth_person["_id"]},
@@ -475,7 +512,7 @@ async def authority_login(body: AuthorityLoginRequest, db = Depends(get_db)):
         auth_person["last_active"] = now
         auth_person["is_authority"] = True
     else:
-        # Check if citizen exists in db.users to link or create new authority
+        # Check if user exists in db.users and verify password before linking/elevating
         existing_user = None
         try:
             existing_user = await db.users.find_one({
@@ -487,19 +524,33 @@ async def authority_login(body: AuthorityLoginRequest, db = Depends(get_db)):
         except Exception:
             existing_user = None
 
+        if existing_user:
+            existing_hash = existing_user.get("password_hash", "")
+            if not existing_hash or not verify_password(raw_password, existing_hash):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Incorrect password for existing account.",
+                )
+        elif len(raw_password) < 6:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Officer password must be at least 6 characters.",
+            )
+
         user_id = str(existing_user["_id"]) if existing_user else uuid.uuid4().hex
-        email = identifier if "@" in identifier else f"{identifier.replace(' ', '_')}@traffic.gov.in"
-        pwd = body.password or "Official@2025"
+        email = existing_user.get("email") if existing_user else (
+            identifier if "@" in identifier else f"{identifier.replace(' ', '_')}@traffic.gov.in"
+        )
 
         auth_person = {
             "_id": f"auth-{user_id}",
             "id": f"auth-{user_id}",
             "user_id": user_id,
             "officer_id": badge,
-            "name": body.identifier.strip(),
-            "full_name": body.identifier.strip(),
+            "name": existing_user.get("name", body.identifier.strip()) if existing_user else body.identifier.strip(),
+            "full_name": existing_user.get("full_name", body.identifier.strip()) if existing_user else body.identifier.strip(),
             "email": email,
-            "password_hash": hash_password(pwd),
+            "password_hash": hash_password(raw_password),
             "role": "official",
             "department": dept,
             "badge_number": badge,
@@ -545,10 +596,10 @@ async def authority_login(body: AuthorityLoginRequest, db = Depends(get_db)):
 @router.get("/authority-personnel")
 @router.get("/authority-personnel/")
 async def list_authority_personnel(
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(get_current_authority_user),
     db = Depends(get_db),
 ):
-    """Retrieve all authorized officers and dispatch personnel from the separate db.authorities table."""
+    """Retrieve all authorized officers and dispatch personnel (official clearance required)."""
     cursor = db.authorities.find({}).sort("last_active", -1).limit(50)
     docs = await cursor.to_list(length=50)
     return [_safe_user(d) for d in docs]

@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..database import get_db
 from ..schemas import VerificationCreate, VerificationOut
@@ -26,6 +26,12 @@ async def verify_incident(
     """Submit a community verification (confirm, contradict, or resolve) for an incident."""
     if payload.verdict not in ("confirm", "contradict", "resolve"):
         raise HTTPException(status_code=422, detail="verdict must be 'confirm', 'contradict', or 'resolve'")
+
+    if payload.verdict == "resolve" and not current_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to submit incident resolution votes.",
+        )
 
     inc = await db.incidents.find_one({"id": incident_id})
     if not inc:
@@ -65,24 +71,15 @@ async def verify_incident(
         except (ValueError, TypeError):
             pass
 
-    user_id = str(current_user.get("_id", current_user.get("id", ""))) if current_user else (str(payload.user_id) if payload.user_id else None)
-    user_name = current_user.get("name") if current_user else None
+    # Strictly ignore client-supplied payload.user_id to prevent authority/identity spoofing
+    user_id = str(current_user.get("_id", current_user.get("id", ""))) if current_user else None
+    user_name = current_user.get("name") if current_user else "Anonymous Commuter"
 
-    # Determine voter reliability and authority status
-    user_doc = None
     voter_reliability = 3.0
     if current_user and current_user.get("reliability_score") is not None:
         voter_reliability = float(current_user["reliability_score"])
-    elif payload.user_id:
-        user_doc = await db.users.find_one({"$or": [{"id": payload.user_id}, {"_id": payload.user_id}]})
-        if user_doc and user_doc.get("reliability_score") is not None:
-            voter_reliability = float(user_doc["reliability_score"])
 
-    is_authority = False
-    if current_user:
-        is_authority = is_authority_user(current_user)
-    elif user_doc:
-        is_authority = is_authority_user(user_doc)
+    is_authority = is_authority_user(current_user) if current_user else False
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -182,7 +179,7 @@ async def verify_incident(
     reporter_email = inc.get("user_email")
     is_self_vote = bool(user_id and reporter_uid and str(user_id) == str(reporter_uid))
 
-    if not is_self_vote:
+    if current_user and not is_self_vote:
         verdict_weights = {"confirm": 0.08, "contradict": -0.12, "resolve": 0.0}
         reporter_delta = verdict_weights.get(payload.verdict, 0.0) - verdict_weights.get(prev_verdict, 0.0)
 

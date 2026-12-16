@@ -191,7 +191,7 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: JSON.stringify({
         identifier: credentials.identifier,
-        password: credentials.password || 'Official@2025',
+        password: credentials.password,
         passkey: credentials.passkey,
         department: credentials.department || 'Indore Traffic Police Control Room',
         badge_number: credentials.badgeNumber || 'IND-TP-01',

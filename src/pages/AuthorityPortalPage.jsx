@@ -6,7 +6,7 @@ import {
   ExternalLink, Building2, Shield, Eye, ShieldAlert, LogOut
 } from 'lucide-react';
 import { fetchAuthorityIncidents, updateIncidentResolution } from '../api/incidents';
-import { verifyAuthorityAccess } from '../api/users';
+import { verifyAuthorityAccess, unlockAuthorityConsole } from '../api/users';
 import {
   compressImageFileToDataUrl,
   uploadSanitizedIncidentMedia,
@@ -37,8 +37,6 @@ const COMMON_ACTIONS = [
   'False Alarm / Duplicate Report Dismissed',
 ];
 
-const VALID_PASSKEYS = ['ITS-OFFICIAL-2025', 'ADMIN2025', 'OFFICIAL123', 'MP-TRAFFIC-2025', 'INDORE-GOV'];
-
 // Strict Inactivity timeout: Exactly 5 minutes (300 seconds). Non-configurable security policy.
 const INACTIVITY_TIMEOUT_SECONDS = 300;
 
@@ -48,18 +46,17 @@ export default function AuthorityPortalPage() {
   const { isLocationPromptOpen, closeLocationPrompt } = useAppLocation();
   const navigate = useNavigate();
 
-  // Role-based Access Control Check
+  // Role-based Access Control Check (strictly from verified user authority/role flags)
   const isAuthorized = useMemo(() => {
     if (!user) return false;
+    if (user.isAuthority === true) return true;
     const role = (user.role || '').toLowerCase();
-    if (['official', 'admin', 'authority', 'traffic_police', 'police', 'operator'].includes(role)) return true;
-    const email = (user.email || '').toLowerCase();
-    if (email.includes('admin') || email.includes('official') || email.includes('gov.in')) return true;
-    return false;
+    return ['official', 'admin', 'authority', 'traffic_police', 'police', 'operator'].includes(role);
   }, [user]);
 
   // Clearance Gate & Login State
   const [officerIdentifier, setOfficerIdentifier] = useState('');
+  const [officerPassword, setOfficerPassword] = useState('');
   const [passkeyInput, setPasskeyInput] = useState('');
   const [deptInput, setDeptInput] = useState('Indore Traffic Police Control Room');
   const [badgeInput, setBadgeInput] = useState('IND-TP-01');
@@ -71,6 +68,7 @@ export default function AuthorityPortalPage() {
   const [secondsRemaining, setSecondsRemaining] = useState(INACTIVITY_TIMEOUT_SECONDS);
   const [unlockPasskey, setUnlockPasskey] = useState('');
   const [unlockError, setUnlockError] = useState('');
+  const [unlockingConsole, setUnlockingConsole] = useState(false);
 
   // Operations Dashboard State
   const [incidents, setIncidents] = useState([]);
@@ -128,16 +126,24 @@ export default function AuthorityPortalPage() {
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
-  const handleUnlockConsole = (e) => {
+  const handleUnlockConsole = async (e) => {
     e.preventDefault();
     const entered = unlockPasskey.trim();
-    if (VALID_PASSKEYS.includes(entered)) {
+    if (!entered) {
+      setUnlockError('Please enter your authorization passkey.');
+      return;
+    }
+    setUnlockingConsole(true);
+    setUnlockError('');
+    try {
+      await unlockAuthorityConsole(entered);
       setIsLocked(false);
       setUnlockPasskey('');
-      setUnlockError('');
       setSecondsRemaining(INACTIVITY_TIMEOUT_SECONDS);
-    } else {
-      setUnlockError('Invalid authorization passkey. Unlock clearance denied.');
+    } catch (err) {
+      setUnlockError(err?.message || 'Invalid authorization passkey. Unlock clearance denied.');
+    } finally {
+      setUnlockingConsole(false);
     }
   };
 
@@ -254,29 +260,34 @@ export default function AuthorityPortalPage() {
       setClearanceError('Please enter your official municipal security passkey.');
       return;
     }
+    if (!user && (!officerIdentifier.trim() || !officerPassword)) {
+      setClearanceError('Please enter your officer identifier and account password.');
+      return;
+    }
     setVerifyingClearance(true);
     setClearanceError(null);
 
     try {
       if (user) {
-        // User already has a session -> elevate existing account
+        // User already has a session -> elevate existing account via server passkey verification
         const res = await verifyAuthorityAccess(passkey, deptInput, badgeInput);
         if (res && res.user) {
           updateAuthUser(res.user);
         } else {
-          updateAuthUser({ role: 'official', authority_department: deptInput, badge_number: badgeInput });
+          updateAuthUser({ role: 'official', isAuthority: true, authority_department: deptInput, badge_number: badgeInput });
         }
       } else {
-        // User is NOT logged in -> authenticate or create official session directly
-        const identifier = officerIdentifier.trim() || 'Officer_Control';
+        // User is NOT logged in -> authenticate with identifier, password, and server passkey
         await loginAuthority({
-          identifier,
-          password: 'Official@2025',
+          identifier: officerIdentifier.trim(),
+          password: officerPassword,
           passkey,
           department: deptInput,
           badgeNumber: badgeInput,
         });
       }
+      setPasskeyInput('');
+      setOfficerPassword('');
       setIsLocked(false);
       setSecondsRemaining(INACTIVITY_TIMEOUT_SECONDS);
     } catch (err) {
@@ -351,19 +362,32 @@ export default function AuthorityPortalPage() {
                 </div>
               )}
 
-              {/* If user is not logged in, ask for officer identifier */}
+              {/* If user is not logged in, ask for officer identifier and password */}
               {!user && (
-                <div className="gate-field">
-                  <label htmlFor="auth-officer-id">Officer Identifier / Official Email</label>
-                  <input
-                    id="auth-officer-id"
-                    type="text"
-                    value={officerIdentifier}
-                    onChange={(e) => setOfficerIdentifier(e.target.value)}
-                    placeholder="e.g. Officer_Sharma or sharma@traffic.gov.in"
-                    required
-                  />
-                </div>
+                <>
+                  <div className="gate-field">
+                    <label htmlFor="auth-officer-id">Officer Identifier / Official Email</label>
+                    <input
+                      id="auth-officer-id"
+                      type="text"
+                      value={officerIdentifier}
+                      onChange={(e) => setOfficerIdentifier(e.target.value)}
+                      placeholder="e.g. sharma@traffic.gov.in"
+                      required
+                    />
+                  </div>
+                  <div className="gate-field">
+                    <label htmlFor="auth-officer-password">Officer Password</label>
+                    <input
+                      id="auth-officer-password"
+                      type="password"
+                      value={officerPassword}
+                      onChange={(e) => setOfficerPassword(e.target.value)}
+                      placeholder="Enter your officer account password"
+                      required
+                    />
+                  </div>
+                </>
               )}
 
               {user && (
@@ -379,11 +403,11 @@ export default function AuthorityPortalPage() {
                   type="password"
                   value={passkeyInput}
                   onChange={(e) => setPasskeyInput(e.target.value)}
-                  placeholder="Enter official passkey (e.g. ITS-OFFICIAL-2025)"
+                  placeholder="Enter server-issued official passkey"
                   required
                 />
                 <span className="gate-hint">
-                  Demo Passkeys: <code>ITS-OFFICIAL-2025</code> or <code>ADMIN2025</code>
+                  Passkeys are configured on the server via <code>AUTHORITY_PASSKEYS</code>.
                 </span>
               </div>
 
@@ -752,16 +776,16 @@ export default function AuthorityPortalPage() {
                   type="password"
                   value={unlockPasskey}
                   onChange={(e) => setUnlockPasskey(e.target.value)}
-                  placeholder="Enter Security Passkey (e.g. ITS-OFFICIAL-2025)"
+                  placeholder="Enter official security passkey"
                   className="autolock-input"
                   autoFocus
                   required
                 />
 
                 <div className="autolock-actions-row">
-                  <button type="submit" className="autolock-unlock-btn">
+                  <button type="submit" className="autolock-unlock-btn" disabled={unlockingConsole}>
                     <Key size={15} />
-                    <span>Unlock Terminal</span>
+                    <span>{unlockingConsole ? 'Verifying…' : 'Unlock Terminal'}</span>
                   </button>
                   <button
                     type="button"

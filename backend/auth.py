@@ -1,5 +1,6 @@
 """Auth utilities — password hashing with native bcrypt, JWT creation, and MongoDB session tracking."""
 import os
+import secrets
 from datetime import datetime, timedelta
 
 import bcrypt
@@ -10,7 +11,31 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from .database import get_db
 
 # ---------- config ----------
-SECRET_KEY = os.getenv("JWT_SECRET", "its-super-secret-key-change-in-production")
+_INSECURE_JWT_PLACEHOLDERS = {
+    "",
+    "its-super-secret-key-change-in-production",
+    "change-me",
+    "secret",
+}
+
+
+def _resolve_jwt_secret() -> str:
+    env_secret = os.getenv("JWT_SECRET", "").strip()
+    is_prod = (
+        os.getenv("ENVIRONMENT", os.getenv("ENV", "")).strip().lower() in ("production", "prod")
+        or bool(os.getenv("RENDER"))
+    )
+    if is_prod and env_secret in _INSECURE_JWT_PLACEHOLDERS:
+        raise RuntimeError(
+            "JWT_SECRET environment variable must be configured with a strong secret in production."
+        )
+    if env_secret and env_secret not in _INSECURE_JWT_PLACEHOLDERS:
+        return env_secret
+    # Non-production fallback: cryptographically random ephemeral secret per process (never hardcoded)
+    return secrets.token_urlsafe(48)
+
+
+SECRET_KEY = _resolve_jwt_secret()
 ALGORITHM  = os.getenv("JWT_ALGORITHM", "HS256")
 EXPIRE_MIN = int(os.getenv("JWT_EXPIRE_MINUTES", "10080"))  # 7 days default
 
@@ -125,24 +150,20 @@ async def get_current_user(
         user = None
 
     if not user:
-        # Fallback to signed JWT token claims so demo/offline sessions work without crashing
+        # Never elevate privileges or spoof authority from token/email substrings when user record is missing
         user_name = payload.get("name") or "Community Member"
         user_email = payload.get("email") or "user@example.com"
-        is_auth = any(k in user_name.lower() or k in user_email.lower() for k in ("admin", "official", "traffic"))
         return {
             "_id": user_id,
             "id": user_id,
             "name": user_name,
             "full_name": user_name,
             "email": user_email,
-            "role": "official" if is_auth else "citizen",
-            "is_authority": is_auth,
+            "role": "citizen",
+            "is_authority": False,
             "member_since": "May 2025",
-            "reliability_score": 5.0 if is_auth else 4.6,
-            "reliability_label": "Verified Official" if is_auth else "Active Contributor",
-            "department": "Indore Traffic Police Control Room" if is_auth else None,
-            "badge_number": "IND-TP-01" if is_auth else None,
-            "assigned_unit": "UNIT-TP-01" if is_auth else None,
+            "reliability_score": 3.0,
+            "reliability_label": "Community Member",
         }
     return user
 
@@ -161,16 +182,13 @@ async def get_current_user_optional(
 
 
 def is_authority_user(user: dict) -> bool:
-    """Check if the user is an authorized official, traffic police officer, or administrator."""
+    """Check if the user has a verified authority flag or official role stored in DB."""
     if not user:
         return False
+    if user.get("is_authority") is True:
+        return True
     role = str(user.get("role", "")).lower()
-    if role in ("official", "admin", "authority", "traffic_police", "police", "operator"):
-        return True
-    email = str(user.get("email", "")).lower()
-    if any(k in email for k in ("admin", "official", "gov.in", "police", "its-admin")):
-        return True
-    return False
+    return role in ("official", "admin", "authority", "traffic_police", "police", "operator")
 
 
 async def get_current_authority_user(

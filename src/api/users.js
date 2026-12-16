@@ -61,11 +61,20 @@ export function loginAuthorityApi({ identifier, password, passkey, department, b
     method: 'POST',
     body: JSON.stringify({
       identifier,
-      password: password || 'Official@2025',
+      password,
       passkey,
       department: department || 'Indore Traffic Police Control Room',
       badge_number: badgeNumber || 'IND-TP-01',
     }),
+    noCache: true,
+  });
+}
+
+/** Verify server passkey to unlock an auto-locked Authority Operations Console. */
+export function unlockAuthorityConsole(passkey) {
+  return apiFetch('/auth/unlock-console', {
+    method: 'POST',
+    body: JSON.stringify({ passkey }),
     noCache: true,
   });
 }
