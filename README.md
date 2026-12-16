@@ -4,6 +4,9 @@
 
 ITS combines citizen reporting, two-stage AI + proximity verification, live spatial updates, and an official operations portal into a resilient Progressive Web App backed by FastAPI and MongoDB.
 
+![ITS Landing Page and Live Network Telemetry](docs/screenshots/landing-telemetry.jpg)
+*Live telemetry ticker and dynamic system counters computed directly from active database records.*
+
 ---
 
 ## Core Capabilities
@@ -17,6 +20,25 @@ ITS combines citizen reporting, two-stage AI + proximity verification, live spat
 | **City-Agnostic Corridor Analytics** | Dynamic `<=1.5 km` spatial hotspot clustering, danger scoring, municipal action recommendations, heatmaps, and CSV exports generated directly from geo-tagged incidents (`/app/analytics`). |
 | **Authority Command Portal** | Role-verified operations dashboard with 5-minute inactivity lock verified via server-side passkey API (`/api/auth/unlock-console`), dispatch status transitions, and EXIF-stripped clearance proof photos (`/authority`). |
 | **Offline PWA & Web Push** | Service worker app-shell/OSM tile caching (`public/sw.js`), IndexedDB offline report queue with automatic reconnect sync, WebSocket/SSE live feeds, and VAPID push alerts with lockscreen actions. |
+
+---
+
+## Platform Walkthrough
+
+### 1. Live Incident Map & Monitored Corridors
+Filter active hazards by category and severity, track monitored commute routes in the sidebar, inspect active incident cards, and view real-time KPI telemetry (`/app/dashboard`, `/app/live-map`).
+
+![Live Incident Map and Dashboard Telemetry](docs/screenshots/live-map-dashboard.jpg)
+
+### 2. Incident Reporting, Real-Time Alerts & Proximity Verification
+Submitted reports run client/server EXIF stripping and Stage-1 evidence screening before broadcasting via WebSocket/SSE to trigger live alert toasts and `< 1,000m` emergency confirmation prompts (`/app/report`).
+
+![Incident Reporting with Live Broadcast Toast and Emergency Verification](docs/screenshots/reporting-realtime-verification.jpg)
+
+### 3. Municipal Authority Command & Dispatch Console
+Authenticated traffic officials access a dedicated dispatch console featuring a server-enforced 5-minute inactivity lock, incident severity/consensus triage, crew assignment, and audit-logged resolution workflows (`/authority`).
+
+![Authority Operations Command Portal](docs/screenshots/authority-portal.jpg)
 
 ---
 
@@ -109,6 +131,7 @@ For full backend endpoint documentation, see [`BACKEND.md`](BACKEND.md).
 
 ```text
 .github/workflows/ci.yml   CI workflow (Oxlint, Vite build, Pytest)
+docs/screenshots/          Product UI screenshots
 backend/
   main.py                  FastAPI app, lifespan seeding/indexes, CORS, WebSocket route
   auth.py                  Bcrypt hashing, JWT validation, authority guards
