@@ -10,6 +10,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from ..database import get_db
 from ..auth import hash_password, verify_password, create_access_token, decode_token, get_current_user
+from ..services.rate_limit import rate_limit
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 bearer = HTTPBearer()
@@ -115,8 +116,8 @@ async def _create_user_session(db, user: dict) -> tuple[str, str]:
 
 # ---------- endpoints ----------
 
-@router.post("/register", response_model=TokenResponse, status_code=201)
-@router.post("/register/", response_model=TokenResponse, status_code=201)
+@router.post("/register", response_model=TokenResponse, status_code=201, dependencies=[Depends(rate_limit("auth_register", max_requests=20, window_seconds=60))])
+@router.post("/register/", response_model=TokenResponse, status_code=201, dependencies=[Depends(rate_limit("auth_register", max_requests=20, window_seconds=60))])
 async def register(body: RegisterRequest, db = Depends(get_db)):
     """Create a new user account and open an active session."""
     email = body.email.strip().lower()
@@ -195,8 +196,8 @@ async def register(body: RegisterRequest, db = Depends(get_db)):
     )
 
 
-@router.post("/login", response_model=TokenResponse)
-@router.post("/login/", response_model=TokenResponse)
+@router.post("/login", response_model=TokenResponse, dependencies=[Depends(rate_limit("auth_login", max_requests=20, window_seconds=60))])
+@router.post("/login/", response_model=TokenResponse, dependencies=[Depends(rate_limit("auth_login", max_requests=20, window_seconds=60))])
 async def login(body: LoginRequest, db = Depends(get_db)):
     """Authenticate an existing user via email or Login ID / username, and start a session."""
     raw_ident = (body.identifier or body.login_id or body.username or body.email or "").strip()
@@ -343,8 +344,8 @@ AUTHORITY_PASSKEYS = {
 }
 
 
-@router.post("/verify-authority")
-@router.post("/verify-authority/")
+@router.post("/verify-authority", dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
+@router.post("/verify-authority/", dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
 async def verify_authority_access(
     body: AuthorityVerifyRequest,
     current_user: dict = Depends(get_current_user),
@@ -423,8 +424,8 @@ class AuthorityLoginRequest(BaseModel):
     badge_number: Optional[str] = "IND-TP-01"
 
 
-@router.post("/authority-login", response_model=TokenResponse)
-@router.post("/authority-login/", response_model=TokenResponse)
+@router.post("/authority-login", response_model=TokenResponse, dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
+@router.post("/authority-login/", response_model=TokenResponse, dependencies=[Depends(rate_limit("auth_authority", max_requests=10, window_seconds=60))])
 async def authority_login(body: AuthorityLoginRequest, db = Depends(get_db)):
     """Authenticate or directly unlock authority access via dedicated db.authorities table."""
     entered_passkey = body.passkey.strip()

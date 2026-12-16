@@ -117,3 +117,79 @@ export async function captureVideoThumbnailDataUrl(file, maxDimension = 1280, qu
     if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
 }
+
+export function dataUrlToBlob(dataUrl) {
+  const [header, b64] = String(dataUrl).split(',');
+  const mimeMatch = header?.match(/data:([^;]+)/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(b64 || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Strip EXIF metadata and cap dimensions to 1280px via canvas before uploading
+ * to Cloudinary (or falling back to compressed inline media when offline/unavailable).
+ */
+export async function uploadSanitizedIncidentMedia(file, { maxDimension = 1280, quality = 0.82 } = {}) {
+  if (!file) return [];
+
+  const isVideoFile = Boolean(file.type && file.type.startsWith('video/'));
+  const sanitizedDataUrl = isVideoFile
+    ? null
+    : await compressImageFileToDataUrl(file, maxDimension, quality);
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (isOnline) {
+    const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || 'hb0sukix';
+    const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'its_app_uploads';
+
+    try {
+      const formData = new FormData();
+      if (!isVideoFile && sanitizedDataUrl && sanitizedDataUrl.startsWith('data:image/')) {
+        const cleanBlob = dataUrlToBlob(sanitizedDataUrl);
+        const ext = cleanBlob.type === 'image/png' ? 'png' : 'jpg';
+        const baseName = (file.name || 'incident').replace(/\.[^.]+$/, '');
+        formData.append('file', cleanBlob, `${baseName}.${ext}`);
+      } else {
+        formData.append('file', file);
+      }
+      formData.append('upload_preset', uploadPreset);
+
+      const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (uploadRes.ok) {
+        const uploadData = await uploadRes.json();
+        if (uploadData.secure_url) {
+          return [uploadData.secure_url];
+        }
+      }
+    } catch (uploadErr) {
+      console.warn('Cloudinary upload error, using local compressed fallback:', uploadErr);
+    }
+  }
+
+  if (isVideoFile) {
+    const thumbUrl = await captureVideoThumbnailDataUrl(file, maxDimension, quality);
+    if (thumbUrl) return [thumbUrl];
+    if (file.size <= 3 * 1024 * 1024) {
+      return [await readFileAsDataUrl(file)];
+    }
+    throw new Error('Video cloud upload unavailable and clip exceeds the 3 MB inline fallback limit. Please upload a photo or shorter clip.');
+  }
+
+  if (sanitizedDataUrl) {
+    if (sanitizedDataUrl.length > 5 * 1024 * 1024) {
+      throw new Error('Compressed image still exceeds the 5 MB upload limit. Please choose a smaller image.');
+    }
+    return [sanitizedDataUrl];
+  }
+
+  return [];
+}

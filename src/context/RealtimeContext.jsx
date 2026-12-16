@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, useRef, useCallback } f
 import { useNavigate } from 'react-router-dom';
 import { getRealtimeEndpoints } from '../api/client';
 import { registerServiceWorker } from '../services/pushNotification';
+import { evaluateMonitoredRoutes } from '../services/favoritesStorage';
 
 const RealtimeContext = createContext(null);
 
@@ -149,6 +150,31 @@ export function RealtimeProvider({ children }) {
           console.warn('Native notification failed:', err);
         }
       }
+
+      // 3. Route-Aware Corridor Alert (within 450m of monitored saved route polylines)
+      evaluateMonitoredRoutes([inc], 450)
+        .then((impacted) => {
+          if (!impacted || impacted.length === 0) return;
+          const topRoute = impacted[0].route;
+          const routeToastId = `toast-route-${inc.id}-${topRoute.id}-${Date.now()}`;
+          const extraRoutes = impacted.length - 1;
+          setToasts((prev) => [
+            {
+              id: routeToastId,
+              type: 'route_hazard',
+              title: `⚠️ Hazard Along Your ${topRoute.name} Route`,
+              location: `${topRoute.from.split(',')[0]} → ${topRoute.to.split(',')[0]}${extraRoutes > 0 ? ` (+${extraRoutes} more)` : ''}`,
+              description: `${inc.category || 'Hazard'} reported within 450m of your saved commute polyline (${inc.location || inc.fullLocation || 'corridor'}).`,
+              severity: inc.severity || 'High',
+              category: 'Route Alert',
+              incidentId: inc.id,
+              timestamp: Date.now(),
+            },
+            ...prev.slice(0, 3),
+          ]);
+          setTimeout(() => dismissToast(routeToastId), 9000);
+        })
+        .catch(() => {});
     } else if (type === 'incident_resolved') {
       const inc = data;
       const toastId = `toast-res-${inc.id}-${Date.now()}`;

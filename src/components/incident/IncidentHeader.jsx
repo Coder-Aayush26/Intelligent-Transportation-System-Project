@@ -7,6 +7,25 @@ import './IncidentHeader.css';
 
 const TABS = ['Details', 'Reports', 'Media', 'Timeline', 'Verifications'];
 
+function formatAuditTimestamp(ts) {
+  if (!ts) return '';
+  try {
+    const normalized = typeof ts === 'string' && !ts.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(ts)
+      ? `${ts}Z`
+      : ts;
+    const d = new Date(normalized);
+    if (Number.isNaN(d.getTime())) return String(ts);
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return String(ts);
+  }
+}
+
 function getIncidentStatus(incident) {
   if (incident.status === 'Resolved') {
     return { label: 'Resolved / Cleared', bg: 'rgba(16, 185, 129, 0.12)', color: '#059669' };
@@ -29,6 +48,8 @@ export default function IncidentHeader({ incident }) {
 
   const reportsList = incident.reports || [];
   const reportCount = incident.reportCount || reportsList.length || 1;
+  const auditEntries = Array.isArray(incident.auditLog) ? incident.auditLog : [];
+  const resolutionMedia = Array.isArray(incident.resolutionMediaUrls) ? incident.resolutionMediaUrls : [];
   const isResolved = incident.status === 'Resolved';
   const isExpired = incident.status === 'expired' || (incident.isActive === false && !isResolved);
 
@@ -247,6 +268,85 @@ export default function IncidentHeader({ incident }) {
               </div>
             </div>
           </div>
+
+          {auditEntries.map((entry, idx) => {
+            const entryMedia = Array.isArray(entry.media_urls || entry.mediaUrls)
+              ? (entry.media_urls || entry.mediaUrls)
+              : [];
+            const actorRole = entry.actor_role || entry.actorRole || 'citizen';
+            const dotClass =
+              entry.status === 'Resolved' || entry.status === 'False Alarm'
+                ? 'dot-verification'
+                : 'dot-broadcast';
+            return (
+              <div className="timeline-node" key={`audit-${idx}`}>
+                <div className={`timeline-dot ${dotClass}`} />
+                <div className="timeline-body">
+                  <div className="timeline-title">
+                    {entry.action || 'Status Update'} ({entry.status || incident.status})
+                  </div>
+                  <div className="timeline-meta">
+                    By <b>{entry.actor || 'System'}</b> ({actorRole})
+                    {entry.timestamp ? ` • ${formatAuditTimestamp(entry.timestamp)}` : ''}
+                    {entry.notes ? ` — ${entry.notes}` : ''}
+                  </div>
+                  {entryMedia.length > 0 && (
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                      {entryMedia.map((url, mIdx) => (
+                        isVideoMediaUrl(url) ? (
+                          <a key={mIdx} href={url} target="_blank" rel="noreferrer" style={{ fontSize: '0.78rem' }}>
+                            View Clearance Video {mIdx + 1}
+                          </a>
+                        ) : (
+                          <a key={mIdx} href={url} target="_blank" rel="noreferrer">
+                            <img
+                              src={url}
+                              alt={`Clearance proof ${mIdx + 1}`}
+                              style={{
+                                width: '84px',
+                                height: '60px',
+                                objectFit: 'cover',
+                                borderRadius: '6px',
+                                border: '1px solid #cbd5e1',
+                              }}
+                            />
+                          </a>
+                        )
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {resolutionMedia.length > 0 && auditEntries.every((e) => !(e.media_urls || e.mediaUrls || []).length) && (
+            <div className="timeline-node">
+              <div className="timeline-dot dot-verification" />
+              <div className="timeline-body">
+                <div className="timeline-title">Verified Clearance Proof</div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                  {resolutionMedia.map((url, idx) => (
+                    !isVideoMediaUrl(url) && (
+                      <a key={`res-media-${idx}`} href={url} target="_blank" rel="noreferrer">
+                        <img
+                          src={url}
+                          alt={`Resolution proof ${idx + 1}`}
+                          style={{
+                            width: '84px',
+                            height: '60px',
+                            objectFit: 'cover',
+                            borderRadius: '6px',
+                            border: '1px solid #cbd5e1',
+                          }}
+                        />
+                      </a>
+                    )
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

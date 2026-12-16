@@ -5,10 +5,11 @@
  * and serving cached data immediately while refreshing in the background.
  */
 
+const VITE_ENV = import.meta.env || {};
 export const CLOUD_API_ORIGIN = 'https://intelligent-transportation-system-project.onrender.com';
-const API_ORIGIN = (import.meta.env.DEV || !import.meta.env.VITE_API_URL)
+const API_ORIGIN = (VITE_ENV.DEV || !VITE_ENV.VITE_API_URL)
   ? ''
-  : import.meta.env.VITE_API_URL.replace(/\/$/, '');
+  : VITE_ENV.VITE_API_URL.replace(/\/$/, '');
 const BASE = `${API_ORIGIN}/api`;
 
 /**
@@ -17,8 +18,8 @@ const BASE = `${API_ORIGIN}/api`;
  * in production (e.g. Vercel), connect directly to the backend origin because HTTP rewrites do not upgrade WebSockets.
  */
 export function getRealtimeEndpoints() {
-  const configuredOrigin = import.meta.env.VITE_API_URL
-    ? import.meta.env.VITE_API_URL.replace(/\/$/, '')
+  const configuredOrigin = VITE_ENV.VITE_API_URL
+    ? VITE_ENV.VITE_API_URL.replace(/\/$/, '')
     : '';
   const isLocalHost =
     typeof window !== 'undefined' &&
@@ -75,7 +76,7 @@ export async function apiFetch(path, options = {}) {
     ...options.headers,
   };
 
-  const isDev = Boolean(import.meta.env.DEV);
+  const isDev = Boolean(VITE_ENV.DEV);
   const primaryUrl = `${BASE}${cleanPath}`;
   const cloudUrl = `${CLOUD_API_ORIGIN}/api${cleanPath}`;
   const directLocalUrl = `http://127.0.0.1:8000/api${cleanPath}`;
@@ -102,10 +103,12 @@ export async function apiFetch(path, options = {}) {
         if (cache.has(cacheKey)) {
           return cache.get(cacheKey).data;
         }
-        throw new Error(isDev 
+        const netErr = new Error(isDev 
           ? 'Unable to connect to local backend (http://127.0.0.1:8000). Please ensure Uvicorn is active.' 
           : 'Unable to connect to the server. Please check your network connection.'
         );
+        netErr.isNetworkError = true;
+        throw netErr;
       }
       await new Promise((r) => setTimeout(r, 600 * attempt));
       continue;
@@ -174,7 +177,9 @@ export async function apiFetch(path, options = {}) {
         : 'The server is currently waking up or starting. Please wait a few seconds and try again.';
     }
 
-    throw new Error(errorDetail || `Request failed with status ${res.status}`);
+    const httpErr = new Error(errorDetail || `Request failed with status ${res.status}`);
+    httpErr.status = res.status;
+    throw httpErr;
   }
 
   const data = await res.json();

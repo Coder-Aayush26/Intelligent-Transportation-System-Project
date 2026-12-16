@@ -53,18 +53,135 @@ async function getSwToken() {
   }
 }
 
+const SHELL_CACHE = 'its-shell-v1';
+const TILE_CACHE = 'its-tiles-v1';
+const SHELL_PRECACHE_URLS = ['/', '/index.html'];
+
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'ITS_AUTH_TOKEN') {
     event.waitUntil(setSwToken(event.data.token || null));
   }
 });
 
-self.addEventListener('install', () => {
+self.addEventListener('install', (event) => {
   self.skipWaiting();
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_PRECACHE_URLS).catch(() => {}))
+  );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key.startsWith('its-') && key !== SHELL_CACHE && key !== TILE_CACHE)
+          .map((key) => caches.delete(key))
+      );
+      await self.clients.claim();
+    })()
+  );
+});
+
+function isMapTileRequest(url) {
+  return (
+    url.hostname.includes('tile.openstreetmap.org') ||
+    url.hostname.includes('basemaps.cartocdn.com') ||
+    url.hostname.includes('arcgisonline.com')
+  );
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  // Never intercept live backend API, realtime streams, or media uploads
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.hostname.includes('cloudinary.com') ||
+    url.hostname.includes('router.project-osrm.org') ||
+    url.hostname.includes('routing.openstreetmap.de')
+  ) {
+    return;
+  }
+
+  // Map tile caching: serve cached tiles immediately and refresh in background
+  if (isMapTileRequest(url)) {
+    event.respondWith(
+      caches.open(TILE_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((res) => {
+            if (res && (res.status === 200 || res.type === 'opaque')) {
+              cache.put(request, res.clone()).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() => null);
+        return cached || (await networkPromise) || Response.error();
+      })
+    );
+    return;
+  }
+
+  // Same-origin SPA navigation: network-first with cached shell fallback offline
+  if (request.mode === 'navigate' && url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(request)
+        .then((res) => {
+          if (res && res.status === 200) {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((c) => c.put(request, copy).catch(() => {}));
+          }
+          return res;
+        })
+        .catch(async () => {
+          const cache = await caches.open(SHELL_CACHE);
+          return (await cache.match('/index.html')) || (await cache.match('/')) || Response.error();
+        })
+    );
+    return;
+  }
+
+  // Same-origin static assets: cache-first / background revalidate
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        const fetchPromise = fetch(request)
+          .then((res) => {
+            if (res && res.status === 200) {
+              cache.put(request, res.clone()).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() => null);
+        return cached || (await fetchPromise) || Response.error();
+      })
+    );
+  }
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'its-sync-reports') {
+    event.waitUntil(
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+        clients.forEach((client) => {
+          client.postMessage({ type: 'ITS_FLUSH_OFFLINE_QUEUE' });
+        });
+      })
+    );
+  }
 });
 
 /**

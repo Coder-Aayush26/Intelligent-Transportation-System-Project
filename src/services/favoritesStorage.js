@@ -810,28 +810,141 @@ export async function getRoutePolyline(fromCoords, toCoords) {
   return fallbackPts;
 }
 
-/**
- * Check incidents that are near a route (within radiusMeters of either endpoint
- * or line segment midpoint)
- */
-export function checkRouteIncidents(route, incidents = [], radiusMeters = 2500) {
-  if (!incidents || incidents.length === 0) return [];
-  const from = route.fromCoords;
-  const to = route.toCoords;
-  if (!from || !to) return [];
+function extractLatLng(pt) {
+  if (Array.isArray(pt) && pt.length >= 2) {
+    const lat = Number(pt[0]);
+    const lng = Number(pt[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return [lat, lng];
+  } else if (pt && typeof pt === 'object') {
+    const lat = Number(pt.lat ?? pt.latitude);
+    const lng = Number(pt.lng ?? pt.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return [lat, lng];
+  }
+  return null;
+}
 
-  const midLat = (from.lat + to.lat) / 2;
-  const midLng = (from.lng + to.lng) / 2;
+/**
+ * Shortest distance in metres from point P(pLat, pLng) to segment A -> B
+ * using a local tangent-plane projection centered at P.
+ */
+export function distancePointToSegmentMeters(pLat, pLng, aLat, aLng, bLat, bLng) {
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.cos((pLat * Math.PI) / 180);
+
+  const ax = (aLng - pLng) * mPerDegLng;
+  const ay = (aLat - pLat) * mPerDegLat;
+  const bx = (bLng - pLng) * mPerDegLng;
+  const by = (bLat - pLat) * mPerDegLat;
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+
+  if (lenSq <= 1e-6) {
+    return Math.hypot(ax, ay);
+  }
+
+  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  return Math.hypot(cx, cy);
+}
+
+/**
+ * Shortest distance in metres from point (lat, lng) to any segment of a polyline.
+ */
+export function distancePointToPolylineMeters(lat, lng, polyline = []) {
+  if (!Array.isArray(polyline) || polyline.length === 0) return Infinity;
+  let minMeters = Infinity;
+  let prev = null;
+
+  for (let i = 0; i < polyline.length; i += 1) {
+    const curr = extractLatLng(polyline[i]);
+    if (!curr) continue;
+    if (!prev) {
+      const d = distancePointToSegmentMeters(lat, lng, curr[0], curr[1], curr[0], curr[1]);
+      if (d < minMeters) minMeters = d;
+    } else {
+      const d = distancePointToSegmentMeters(lat, lng, prev[0], prev[1], curr[0], curr[1]);
+      if (d < minMeters) minMeters = d;
+    }
+    prev = curr;
+  }
+
+  return minMeters;
+}
+
+function isIncidentActiveForRoute(inc) {
+  if (!inc || typeof inc !== 'object') return false;
+  if (inc.isActive === false) return false;
+  const st = String(inc.status || '').toLowerCase();
+  if (st === 'resolved' || st === 'false alarm' || st === 'expired') return false;
+  return true;
+}
+
+/**
+ * Check active incidents falling within `radiusMeters` (default 450m corridor)
+ * of a route's geometry polyline (falling back to buildStreetGridPath when no polyline is supplied).
+ */
+export function checkRouteIncidents(route, incidents = [], radiusMeters = 450, polylinePoints = null) {
+  if (!route || !incidents || incidents.length === 0) return [];
+
+  let polyline = null;
+  if (Array.isArray(polylinePoints) && polylinePoints.length >= 2) {
+    polyline = polylinePoints;
+  } else if (Array.isArray(route.polyline) && route.polyline.length >= 2) {
+    polyline = route.polyline;
+  } else if (route.fromCoords && route.toCoords) {
+    polyline = buildStreetGridPath(route.fromCoords, route.toCoords);
+  }
+
+  if (!polyline || polyline.length === 0) return [];
 
   return incidents.filter((inc) => {
+    if (!isIncidentActiveForRoute(inc)) return false;
     const lat = inc.coords?.lat ?? inc.lat;
     const lng = inc.coords?.lng ?? inc.lng;
     if (lat == null || lng == null) return false;
 
-    const d1 = computeDistanceMeters(from.lat, from.lng, lat, lng);
-    const d2 = computeDistanceMeters(to.lat, to.lng, lat, lng);
-    const dMid = computeDistanceMeters(midLat, midLng, lat, lng);
-
-    return d1 <= radiusMeters || d2 <= radiusMeters || dMid <= radiusMeters;
+    const minDist = distancePointToPolylineMeters(Number(lat), Number(lng), polyline);
+    return minDist <= radiusMeters;
   });
+}
+
+/**
+ * Evaluate all monitored saved routes (notify !== false) against active incidents
+ * using real route polylines and return impacted corridors sorted by hazard count.
+ */
+export async function evaluateMonitoredRoutes(incidents = [], radiusMeters = 450, routesOverride = null) {
+  const routes = (Array.isArray(routesOverride) ? routesOverride : getFavoriteRoutes()).filter(
+    (r) => r && r.notify !== false && r.fromCoords && r.toCoords
+  );
+  if (routes.length === 0 || !Array.isArray(incidents) || incidents.length === 0) {
+    return [];
+  }
+
+  const activeIncidents = incidents.filter(isIncidentActiveForRoute);
+  if (activeIncidents.length === 0) return [];
+
+  const evaluations = await Promise.all(
+    routes.map(async (route) => {
+      let polyline = Array.isArray(route.polyline) && route.polyline.length >= 2 ? route.polyline : null;
+      if (!polyline) {
+        try {
+          polyline = await getRoutePolyline(route.fromCoords, route.toCoords);
+        } catch {
+          polyline = buildStreetGridPath(route.fromCoords, route.toCoords);
+        }
+      }
+      const hazards = checkRouteIncidents(route, activeIncidents, radiusMeters, polyline);
+      return {
+        route,
+        polyline,
+        hazards,
+        count: hazards.length,
+      };
+    })
+  );
+
+  return evaluations.filter((entry) => entry.count > 0).sort((a, b) => b.count - a.count);
 }

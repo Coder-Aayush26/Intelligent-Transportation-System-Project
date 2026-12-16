@@ -15,7 +15,35 @@ from ..auth import get_current_user, get_current_user_optional, get_current_auth
 from ..realtime import realtime_manager
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
-from ..services.confidence import compute_total_confidence, evaluate_media_alignment, adjust_user_reliability, _normalize_dt
+from ..services.confidence import (
+    compute_total_confidence,
+    evaluate_media_alignment,
+    adjust_user_reliability,
+    sanitize_uploaded_media_urls,
+    _normalize_dt,
+)
+from ..services.rate_limit import rate_limit
+
+
+def build_audit_entry(
+    action: str,
+    status: str,
+    actor: str,
+    actor_role: str = "citizen",
+    notes: str = "",
+    media_urls: Optional[List[str]] = None,
+    timestamp: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Create a structured audit-log record for incident lifecycle tracking."""
+    return {
+        "action": action,
+        "status": status,
+        "actor": actor or "System",
+        "actor_role": actor_role,
+        "notes": notes or "",
+        "media_urls": list(media_urls or []),
+        "timestamp": timestamp or datetime.now(timezone.utc).replace(tzinfo=None),
+    }
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -202,8 +230,8 @@ async def list_incidents(
     return result
 
 
-@router.post("", response_model=IncidentOut, status_code=201)
-@router.post("/", response_model=IncidentOut, status_code=201)
+@router.post("", response_model=IncidentOut, status_code=201, dependencies=[Depends(rate_limit("create_incident", max_requests=30, window_seconds=60))])
+@router.post("/", response_model=IncidentOut, status_code=201, dependencies=[Depends(rate_limit("create_incident", max_requests=30, window_seconds=60))])
 async def create_incident(
     payload: IncidentCreate,
     db = Depends(get_db),
@@ -272,6 +300,9 @@ async def create_incident(
                 detail=f"Report rejected by Stage-1 AI Verification: Authenticity score is {check_score}% (requires ≥70%). AI Assessment: {ai_assessment}. Reports failing the authenticity threshold are discarded immediately to keep the database clean.",
             )
 
+    # Strip EXIF/GPS metadata & cap image resolution before persisting
+    clean_media_urls = sanitize_uploaded_media_urls(payload.media_urls)
+
     # -------------------------------------------------------------
     # Geographic Duplicate Detection: 100-meter radius, same category
     # -------------------------------------------------------------
@@ -312,7 +343,7 @@ async def create_incident(
             "user_email": reporter_email,
             "reporter_reliability": reporter_reliability,
             "description": payload.description,
-            "media_urls": payload.media_urls,
+            "media_urls": clean_media_urls,
             "media_score": media_score,
             "ai_assessment": ai_assessment or "Pending",
             "media_authenticity": media_authenticity,
@@ -353,7 +384,7 @@ async def create_incident(
 
         # Merge media URLs
         combined_media = list(matched_incident.get("media_urls") or [])
-        for m in payload.media_urls:
+        for m in clean_media_urls:
             if m not in combined_media:
                 combined_media.append(m)
 
@@ -406,6 +437,26 @@ async def create_incident(
             current_time=now,
         )
 
+        existing_audit = list(matched_incident.get("audit_log") or [])
+        if not existing_audit:
+            existing_audit.append(build_audit_entry(
+                action="Reported",
+                status=matched_incident.get("status", "Active"),
+                actor=matched_incident.get("reporter", "Anonymous"),
+                actor_role="citizen",
+                notes=f"{matched_incident.get('category', payload.category)} reported",
+                timestamp=matched_incident.get("reported_at_full") or now,
+            ))
+        existing_audit.append(build_audit_entry(
+            action=f"Corroborated (Report #{total_report_count})",
+            status=matched_incident.get("status", "Active"),
+            actor=reporter_name,
+            actor_role="citizen",
+            notes=payload.description[:140],
+            media_urls=clean_media_urls,
+            timestamp=now,
+        ))
+
         update_fields = {
             "reports": existing_reports,
             "report_count": total_report_count,
@@ -420,6 +471,7 @@ async def create_incident(
             "reporter_reliability": avg_rep_rel,
             "reported_at_full": now,
             "last_activity_at": now,
+            "audit_log": existing_audit,
         }
         if best_media_score is not None:
             update_fields["ai_authenticity_score"] = max(0, min(100, int(best_media_score * 100)))
@@ -468,7 +520,7 @@ async def create_incident(
         "user_email": reporter_email,
         "reporter_reliability": reporter_reliability,
         "description": payload.description,
-        "media_urls": payload.media_urls,
+        "media_urls": clean_media_urls,
         "media_score": media_score,
         "ai_assessment": ai_assessment or "Pending",
         "media_authenticity": media_authenticity,
@@ -529,14 +581,26 @@ async def create_incident(
         "is_consolidated": False,
         "user_email": reporter_email,
         "source": payload.source or "Web App",
-        "media_urls": payload.media_urls,
-        "media_count": len(payload.media_urls),
+        "media_urls": clean_media_urls,
+        "media_count": len(clean_media_urls),
         "map_position_top": "50%",
         "map_position_left": "50%",
         "reported_at_full": now,
         "last_activity_at": now,
         "is_active": 1,
         "status": "Active",
+        "audit_log": [
+            build_audit_entry(
+                action="Reported",
+                status="Active",
+                actor=reporter_name,
+                actor_role="citizen",
+                notes=f"{payload.category} reported ({payload.severity or 'Medium'} severity)",
+                media_urls=clean_media_urls,
+                timestamp=now,
+            )
+        ],
+        "resolution_media_urls": [],
     }
 
     await db.incidents.insert_one(inc_doc)
@@ -935,6 +999,40 @@ async def update_incident_resolution(
     if payload.is_active is not None:
         update_fields["is_active"] = 1 if payload.is_active else 0
 
+    incoming_res_media: List[str] = list(payload.resolution_media_urls or [])
+    if payload.clearance_photo_url:
+        incoming_res_media.append(payload.clearance_photo_url)
+    cleaned_res_media = sanitize_uploaded_media_urls(incoming_res_media)
+
+    existing_res_media = list(inc.get("resolution_media_urls") or [])
+    for m in cleaned_res_media:
+        if m not in existing_res_media:
+            existing_res_media.append(m)
+    if cleaned_res_media:
+        update_fields["resolution_media_urls"] = existing_res_media
+
+    existing_audit = list(inc.get("audit_log") or [])
+    if not existing_audit:
+        existing_audit.append(build_audit_entry(
+            action="Reported",
+            status="Active",
+            actor=inc.get("reporter", "Anonymous"),
+            actor_role="citizen",
+            notes=f"{inc.get('category', 'Incident')} reported",
+            timestamp=inc.get("reported_at_full") or now,
+        ))
+    audit_note_parts = [p for p in [payload.action_taken, payload.resolution_notes] if p]
+    existing_audit.append(build_audit_entry(
+        action=f"Status updated to {new_status}",
+        status=new_status,
+        actor=resolver_name,
+        actor_role="authority",
+        notes=" — ".join(audit_note_parts),
+        media_urls=cleaned_res_media,
+        timestamp=now,
+    ))
+    update_fields["audit_log"] = existing_audit
+
     reporter_uid = inc.get("user_id") or inc.get("reporter_id")
     reporter_email = inc.get("user_email")
     prev_status = inc.get("status")
@@ -960,69 +1058,70 @@ async def update_incident_resolution(
     return out_doc
 
 
-# ---------- GIS Analytics & Hotspot Corridors Endpoints ----------
+# ---------- GIS Analytics & City-Agnostic Hotspot Corridors ----------
 
-KNOWN_CORRIDORS = [
-    {
-        "id": "corr-1",
-        "name": "Ring Road Corridor",
-        "keywords": ["ring road", "city mall", "khajrana", "bengali square"],
-        "coordinates": [
-            [22.7150, 75.8500],
-            [22.7196, 75.8577],
-            [22.7280, 75.8750],
-            [22.7350, 75.8900],
-            [22.7480, 75.8950],
-        ],
-        "default_recommendation": "Install dynamic VMS warning signs & deploy rapid towing vehicles during peak hours.",
-    },
-    {
-        "id": "corr-2",
-        "name": "MG Road & Central Spine",
-        "keywords": ["mg road", "sector 12", "regal square", "high court", "chhavani"],
-        "coordinates": [
-            [22.7160, 75.8580],
-            [22.7241, 75.8648],
-            [22.7300, 75.8720],
-        ],
-        "default_recommendation": "Deploy high-volume dewatering pumps for monsoons and retime traffic signal green phases.",
-    },
-    {
-        "id": "corr-3",
-        "name": "AB Road Arterial Highway",
-        "keywords": ["ab road", "bhanwarkua", "palasia", "vijay nagar", "dewas naka"],
-        "coordinates": [
-            [22.6950, 75.8620],
-            [22.7100, 75.8710],
-            [22.7250, 75.8800],
-            [22.7530, 75.8960],
-        ],
-        "default_recommendation": "Enforce dedicated bus/BRTS corridor clearance and add speed radar cameras.",
-    },
-    {
-        "id": "corr-4",
-        "name": "NH 48 / Bypass Highway",
-        "keywords": ["nh 48", "toll plaza", "bypass", "lasudia", "rauu"],
-        "coordinates": [
-            [22.6850, 75.8200],
-            [22.6981, 75.8312],
-            [22.7200, 75.8450],
-            [22.7400, 75.8600],
-        ],
-        "default_recommendation": "Enhance illumination at highway entry ramps and deploy heavy breakdown cranes.",
-    },
-    {
-        "id": "corr-5",
-        "name": "Jawahar Marg & Rajwada Zone",
-        "keywords": ["jawahar marg", "rajwada", "cloth market", "gangwal"],
-        "coordinates": [
-            [22.7120, 75.8520],
-            [22.7170, 75.8590],
-            [22.7210, 75.8650],
-        ],
-        "default_recommendation": "Pedestrian barricades, commercial loading restrictions before 10 AM, and rapid pothole repair.",
-    },
-]
+CORRIDOR_RECOMMENDATIONS = {
+    "Accident": "Install dynamic VMS warning signs, review intersection signal timing & deploy rapid towing units.",
+    "Congestion": "Optimize peak-hour signal green phases and enforce dedicated lane/curb clearance.",
+    "Traffic Jam": "Optimize peak-hour signal green phases and enforce dedicated lane/curb clearance.",
+    "Waterlogging": "Deploy high-capacity dewatering pumps during rainfall and inspect storm drain inlets.",
+    "Road Blockage": "Pre-stage heavy recovery cranes and clear bottleneck obstructions promptly.",
+    "Road Closure": "Publish verified detour signage and synchronize diversion alerts on navigation feeds.",
+    "Pothole / Road Damage": "Dispatch PWD road resurfacing crew and place reflective hazard barricades.",
+    "Road Hazard": "Dispatch municipal hazard clearance crew and add high-visibility night reflectors.",
+    "Construction": "Verify work-zone cones, lighting, and alternate lane signage compliance.",
+    "Fire": "Ensure emergency fire-lane access and rapid traffic diversion perimeters.",
+    "Local Event": "Deploy temporary pedestrian barricades and event traffic marshals.",
+}
+DEFAULT_CORRIDOR_RECOMMENDATION = "Increase corridor patrol monitoring and dispatch rapid response teams during peak hours."
+
+
+def _build_corridor_polyline(group: List[Dict[str, Any]], avg_lat: float, avg_lng: float) -> List[List[float]]:
+    """Construct a clean ordered polyline from real incident coordinates in any city."""
+    pts: List[List[float]] = []
+    seen = set()
+    for g in group:
+        try:
+            la = round(float(g["lat"]), 5)
+            ln = round(float(g["lng"]), 5)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (la, ln) not in seen:
+            seen.add((la, ln))
+            pts.append([la, ln])
+
+    if len(pts) >= 2:
+        lat_span = max(p[0] for p in pts) - min(p[0] for p in pts)
+        lng_span = max(p[1] for p in pts) - min(p[1] for p in pts)
+        axis = 0 if lat_span >= lng_span else 1
+        pts.sort(key=lambda p: p[axis])
+        return pts
+
+    # Single-point cluster -> short local segment centered on the incident
+    return [
+        [round(avg_lat - 0.0025, 5), round(avg_lng - 0.0025, 5)],
+        [round(avg_lat + 0.0025, 5), round(avg_lng + 0.0025, 5)],
+    ]
+
+
+def _derive_corridor_name(group: List[Dict[str, Any]], fallback_idx: int) -> str:
+    """Derive a human-readable corridor name from actual incident locations in any city."""
+    label_counts: Dict[str, int] = {}
+    for g in group:
+        raw_loc = (g.get("location") or "").strip()
+        if not raw_loc or raw_loc.lower() in ("unknown", "unknown location", "current location"):
+            full_loc = (g.get("full_location") or "").strip()
+            raw_loc = full_loc.split(",")[0].strip() if full_loc else ""
+        if raw_loc:
+            label_counts[raw_loc] = label_counts.get(raw_loc, 0) + 1
+
+    if not label_counts:
+        return f"Transit Corridor #{fallback_idx}"
+
+    top_loc = max(label_counts, key=label_counts.get)
+    if any(suffix in top_loc.lower() for suffix in ("corridor", "zone", "highway", "road", "marg", "avenue", "street")):
+        return f"{top_loc} Corridor" if "corridor" not in top_loc.lower() else top_loc
+    return f"{top_loc} Zone"
 
 
 async def _fetch_incidents_within_days(db, days: Optional[int], limit: int = 600) -> List[dict]:
@@ -1047,13 +1146,14 @@ async def get_hotspot_analytics(
     days: int = Query(30, ge=1, le=3650),
     db = Depends(get_db),
 ):
-    """Aggregate incident clusters, calculate corridor hazard indices, and provide raw heatmap points for leaflet.heat."""
+    """Aggregate dynamic city-agnostic hotspot clusters, corridor hazard indices, and heatmap points."""
     incidents = await _fetch_incidents_within_days(db, days=days, limit=600)
 
     # 1. Generate Heatmap Points: [lat, lng, intensity]
     heatmap_points = []
     severity_weights = {"Critical": 1.0, "High": 0.85, "Medium": 0.6, "Low": 0.35}
 
+    valid_geo_incidents = []
     for inc in incidents:
         lat = inc.get("lat")
         lng = inc.get("lng")
@@ -1065,54 +1165,74 @@ async def get_hotspot_analytics(
         except (ValueError, TypeError):
             continue
 
+        valid_geo_incidents.append(inc)
         sev = inc.get("severity", "Medium")
         w = severity_weights.get(sev, 0.6)
         conf = inc.get("confidence", 70)
         intensity = round(max(0.2, min(1.0, w * (conf / 100.0) + (0.1 if inc.get("is_active") in (1, True) else 0.0))), 3)
         heatmap_points.append([lat_f, lng_f, intensity])
 
-    # 2. Corridor Matching and Risk Scoring
+    # 2. City-Agnostic Dynamic Spatial Clustering (<= 1.5 km radius) -> Clusters + Hotspot Corridors
+    clusters = []
     corridor_summaries = []
-    for corr in KNOWN_CORRIDORS:
-        matched = []
-        for inc in incidents:
-            loc_str = f"{inc.get('location', '')} {inc.get('full_location', '')} {inc.get('description', '')}".lower()
-            lat = inc.get("lat")
-            lng = inc.get("lng")
+    visited_ids = set()
+    corr_idx = 0
 
-            has_kw = any(kw in loc_str for kw in corr["keywords"])
-            near_coord = False
-            if lat is not None and lng is not None:
-                for cp in corr["coordinates"]:
-                    try:
-                        if haversine_km(float(lat), float(lng), cp[0], cp[1]) <= 1.8:
-                            near_coord = True
-                            break
-                    except Exception:
-                        pass
+    for inc in valid_geo_incidents:
+        inc_id = inc.get("id") or str(inc.get("_id", ""))
+        if inc_id in visited_ids:
+            continue
+        lat = float(inc["lat"])
+        lng = float(inc["lng"])
 
-            if has_kw or near_coord:
-                matched.append(inc)
+        group = [inc]
+        visited_ids.add(inc_id)
+        for other in valid_geo_incidents:
+            other_id = other.get("id") or str(other.get("_id", ""))
+            if other_id in visited_ids:
+                continue
+            try:
+                if haversine_km(lat, lng, float(other["lat"]), float(other["lng"])) <= 1.5:
+                    group.append(other)
+                    visited_ids.add(other_id)
+            except (ValueError, TypeError):
+                pass
 
-        count = len(matched)
-        critical_count = sum(1 for m in matched if m.get("severity") == "Critical")
-        high_count = sum(1 for m in matched if m.get("severity") == "High")
-        active_count = sum(1 for m in matched if m.get("is_active") in (1, True))
+        corr_idx += 1
+        avg_lat = sum(float(g["lat"]) for g in group) / len(group)
+        avg_lng = sum(float(g["lng"]) for g in group) / len(group)
 
         cat_counts: Dict[str, int] = {}
-        for m in matched:
+        for m in group:
             c = m.get("category", "General Hazard")
             cat_counts[c] = cat_counts.get(c, 0) + 1
-        dominant_hazard = max(cat_counts, key=cat_counts.get) if cat_counts else "Accident & Congestion"
+        dominant_hazard = max(cat_counts, key=cat_counts.get) if cat_counts else "Accident"
 
-        base_score = min(75, count * 12) + critical_count * 15 + high_count * 8 + (10 if active_count > 0 else 0)
+        critical_count = sum(1 for m in group if m.get("severity") == "Critical")
+        high_count = sum(1 for m in group if m.get("severity") == "High")
+        active_count = sum(1 for m in group if m.get("is_active") in (1, True))
+
+        count = len(group)
+        base_score = min(75, count * 14) + critical_count * 15 + high_count * 8 + (10 if active_count > 0 else 0)
         danger_score = min(98, max(25, base_score))
-
         danger_level = "Severe Risk" if danger_score >= 80 else ("High Risk" if danger_score >= 60 else "Moderate Risk")
 
+        corridor_name = _derive_corridor_name(group, corr_idx)
+        polyline_coords = _build_corridor_polyline(group, avg_lat, avg_lng)
+        recommendation = CORRIDOR_RECOMMENDATIONS.get(dominant_hazard, DEFAULT_CORRIDOR_RECOMMENDATION)
+
+        clusters.append({
+            "id": f"cluster-{inc_id}",
+            "center": [round(avg_lat, 5), round(avg_lng, 5)],
+            "count": count,
+            "dominant_category": dominant_hazard,
+            "location_label": corridor_name,
+            "highest_severity": "Critical" if critical_count > 0 else ("High" if high_count > 0 else "Medium"),
+        })
+
         corridor_summaries.append({
-            "id": corr["id"],
-            "name": corr["name"],
+            "id": f"corr-{inc_id}",
+            "name": corridor_name,
             "incident_count": count,
             "active_incidents": active_count,
             "critical_count": critical_count,
@@ -1120,56 +1240,17 @@ async def get_hotspot_analytics(
             "primary_hazard": dominant_hazard,
             "danger_score": danger_score,
             "danger_level": danger_level,
-            "coordinates": corr["coordinates"],
-            "center": corr["coordinates"][len(corr["coordinates"]) // 2],
-            "recommendation": corr["default_recommendation"],
-        })
-
-    corridor_summaries.sort(key=lambda x: x["danger_score"], reverse=True)
-
-    # 3. Dynamic clusters (proximity grouping)
-    clusters = []
-    visited_ids = set()
-    for inc in incidents:
-        if inc["id"] in visited_ids:
-            continue
-        lat = inc.get("lat")
-        lng = inc.get("lng")
-        if lat is None or lng is None:
-            continue
-        group = [inc]
-        visited_ids.add(inc["id"])
-        for other in incidents:
-            if other["id"] in visited_ids:
-                continue
-            o_lat = other.get("lat")
-            o_lng = other.get("lng")
-            if o_lat is not None and o_lng is not None:
-                try:
-                    if haversine_km(float(lat), float(lng), float(o_lat), float(o_lng)) <= 1.2:
-                        group.append(other)
-                        visited_ids.add(other["id"])
-                except Exception:
-                    pass
-
-        avg_lat = sum(float(g["lat"]) for g in group if g.get("lat") is not None) / len(group)
-        avg_lng = sum(float(g["lng"]) for g in group if g.get("lng") is not None) / len(group)
-        clusters.append({
-            "id": f"cluster-{inc['id']}",
+            "coordinates": polyline_coords,
             "center": [round(avg_lat, 5), round(avg_lng, 5)],
-            "count": len(group),
-            "dominant_category": group[0].get("category", "General"),
-            "location_label": group[0].get("location") or "Indore Cluster",
-            "highest_severity": "Critical" if any(g.get("severity") == "Critical" for g in group) else (
-                "High" if any(g.get("severity") == "High" for g in group) else "Medium"
-            ),
+            "recommendation": recommendation,
         })
 
     clusters.sort(key=lambda x: x["count"], reverse=True)
+    corridor_summaries.sort(key=lambda x: (x["danger_score"], x["incident_count"]), reverse=True)
 
     return {
         "heatmap_points": heatmap_points,
-        "corridors": corridor_summaries,
+        "corridors": corridor_summaries[:15],
         "clusters": clusters[:15],
         "total_analyzed": len(incidents),
     }

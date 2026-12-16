@@ -8,14 +8,15 @@ from ..database import get_db
 from ..schemas import VerificationCreate, VerificationOut
 from ..auth import get_current_user_optional, is_authority_user
 from ..realtime import realtime_manager
-from ..services.confidence import compute_total_confidence, adjust_user_reliability
-from .incidents import haversine_distance_meters
+from ..services.confidence import compute_total_confidence, adjust_user_reliability, sanitize_uploaded_media_urls
+from ..services.rate_limit import rate_limit
+from .incidents import haversine_distance_meters, build_audit_entry
 
 router = APIRouter(tags=["verifications"])
 
 
-@router.post("/incidents/{incident_id}/verify", response_model=VerificationOut, status_code=201)
-@router.post("/incidents/{incident_id}/verify/", response_model=VerificationOut, status_code=201)
+@router.post("/incidents/{incident_id}/verify", response_model=VerificationOut, status_code=201, dependencies=[Depends(rate_limit("verify_incident", max_requests=40, window_seconds=60))])
+@router.post("/incidents/{incident_id}/verify/", response_model=VerificationOut, status_code=201, dependencies=[Depends(rate_limit("verify_incident", max_requests=40, window_seconds=60))])
 async def verify_incident(
     incident_id: str,
     payload: VerificationCreate,
@@ -194,6 +195,47 @@ async def verify_incident(
 
         if not existing_verif and user_id:
             await adjust_user_reliability(db, user_id=user_id, delta=0.02)
+
+    # Record optional clearance proof photo & status transition audit log
+    cleaned_proof = sanitize_uploaded_media_urls([payload.proof_photo_url]) if payload.proof_photo_url else []
+    if cleaned_proof:
+        existing_res_media = list(inc.get("resolution_media_urls") or [])
+        for m in cleaned_proof:
+            if m not in existing_res_media:
+                existing_res_media.append(m)
+        incident_updates["resolution_media_urls"] = existing_res_media
+
+    if incident_updates.get("status") and incident_updates["status"] != inc.get("status"):
+        existing_audit = list(inc.get("audit_log") or [])
+        if not existing_audit:
+            existing_audit.append(build_audit_entry(
+                action="Reported",
+                status="Active",
+                actor=inc.get("reporter", "Anonymous"),
+                actor_role="citizen",
+                notes=f"{inc.get('category', 'Incident')} reported",
+                timestamp=inc.get("reported_at_full") or now,
+            ))
+        if incident_updates["status"] == "Resolved":
+            existing_audit.append(build_audit_entry(
+                action="Resolved by Authority" if is_authority else "Resolved by Community Consensus",
+                status="Resolved",
+                actor=resolver_name or ("Authority Officer" if is_authority else f"{resolve_votes} Road Users"),
+                actor_role="authority" if is_authority else "community",
+                notes=incident_updates.get("resolved_by", ""),
+                media_urls=cleaned_proof,
+                timestamp=now,
+            ))
+        elif incident_updates["status"] == "Active":
+            existing_audit.append(build_audit_entry(
+                action="Reopened by Community Confirmations",
+                status="Active",
+                actor=user_name or "Community Member",
+                actor_role="community",
+                notes=f"Confirmations ({confirmations}) >= resolution votes ({resolve_votes})",
+                timestamp=now,
+            ))
+        incident_updates["audit_log"] = existing_audit
 
     await db.incidents.update_one(
         {"id": incident_id},

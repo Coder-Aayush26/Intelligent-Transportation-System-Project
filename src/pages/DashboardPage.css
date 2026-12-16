@@ -66,3 +66,45 @@
   color: var(--text);
   background: rgba(0, 0, 0, 0.05);
 }
+
+.dash-route-banner {
+  background: #fffbeb;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  border-radius: var(--radius);
+  padding: 11px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.dash-route-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dash-route-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dash-route-inspect-btn {
+  background: #d97706;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dash-route-inspect-btn:hover {
+  background: #b45309;
+}

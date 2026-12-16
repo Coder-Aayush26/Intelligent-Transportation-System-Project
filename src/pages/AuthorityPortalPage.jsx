@@ -7,6 +7,11 @@ import {
 } from 'lucide-react';
 import { fetchAuthorityIncidents, updateIncidentResolution } from '../api/incidents';
 import { verifyAuthorityAccess } from '../api/users';
+import {
+  compressImageFileToDataUrl,
+  uploadSanitizedIncidentMedia,
+  isVideoMediaUrl,
+} from '../utils/media';
 import { useRealtime } from '../context/RealtimeContext';
 import { useAuth } from '../context/AuthContext';
 import { useAppLocation } from '../context/LocationContext';
@@ -80,6 +85,9 @@ export default function AuthorityPortalPage() {
   const [modalAction, setModalAction] = useState(COMMON_ACTIONS[0]);
   const [modalUnit, setModalUnit] = useState('UNIT-TP-01');
   const [modalNotes, setModalNotes] = useState('');
+  const [modalProofFile, setModalProofFile] = useState(null);
+  const [modalProofPreview, setModalProofPreview] = useState('');
+  const [modalExistingProofUrls, setModalExistingProofUrls] = useState([]);
 
   // ──────────────────────────────────────────────────────────
   // Inactivity Auto-Lock Protocol (Fixed 5 Minutes Policy)
@@ -174,10 +182,32 @@ export default function AuthorityPortalPage() {
     setModalAction(inc.actionTaken || COMMON_ACTIONS[0]);
     setModalUnit(inc.assignedUnit || 'UNIT-TP-01');
     setModalNotes(inc.resolutionNotes || '');
+    setModalProofFile(null);
+    setModalProofPreview('');
+    setModalExistingProofUrls(Array.isArray(inc.resolutionMediaUrls) ? inc.resolutionMediaUrls : []);
   };
 
   const handleCloseModal = () => {
     setSelectedIncident(null);
+    setModalProofFile(null);
+    setModalProofPreview('');
+    setModalExistingProofUrls([]);
+  };
+
+  const handleProofFileChange = async (e) => {
+    const picked = e.target.files?.[0];
+    if (!picked) {
+      setModalProofFile(null);
+      setModalProofPreview('');
+      return;
+    }
+    setModalProofFile(picked);
+    try {
+      const preview = await compressImageFileToDataUrl(picked, 640, 0.78);
+      setModalProofPreview(preview || '');
+    } catch {
+      setModalProofPreview('');
+    }
   };
 
   const handleSubmitResolution = async (e) => {
@@ -185,14 +215,21 @@ export default function AuthorityPortalPage() {
     if (!selectedIncident) return;
     setSavingResolution(true);
     try {
+      let resolutionMediaUrls = [...modalExistingProofUrls];
+      if (modalProofFile) {
+        const uploadedProof = await uploadSanitizedIncidentMedia(modalProofFile);
+        resolutionMediaUrls = [...resolutionMediaUrls, ...uploadedProof];
+      }
+
       await updateIncidentResolution(selectedIncident.id, {
         status: modalStatus,
         action_taken: modalAction,
         assigned_unit: modalUnit,
         resolution_notes: modalNotes,
+        resolution_media_urls: resolutionMediaUrls,
         is_active: !(modalStatus === 'Resolved' || modalStatus === 'False Alarm'),
       });
-      setSelectedIncident(null);
+      handleCloseModal();
       await loadIncidents();
     } catch (err) {
       alert(`Failed to update incident: ${err.message || 'Unknown error'}`);
@@ -815,6 +852,65 @@ export default function AuthorityPortalPage() {
                     onChange={(e) => setModalNotes(e.target.value)}
                     placeholder="Provide details of road clearance, lane reopening, or safety instructions for citizens..."
                   />
+                </div>
+
+                <div className="portal-form-group">
+                  <label htmlFor="res-proof-photo">
+                    Clearance Proof Photo (Optional — EXIF Stripped)
+                  </label>
+                  <input
+                    id="res-proof-photo"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleProofFileChange}
+                  />
+                  {(modalProofPreview || modalExistingProofUrls.length > 0) && (
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+                      {modalExistingProofUrls.map((url, idx) => (
+                        !isVideoMediaUrl(url) && (
+                          <img
+                            key={`existing-${idx}`}
+                            src={url}
+                            alt={`Existing clearance proof ${idx + 1}`}
+                            style={{ width: '72px', height: '54px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                          />
+                        )
+                      ))}
+                      {modalProofPreview && (
+                        <div style={{ position: 'relative' }}>
+                          <img
+                            src={modalProofPreview}
+                            alt="New clearance proof preview"
+                            style={{ width: '72px', height: '54px', objectFit: 'cover', borderRadius: '6px', border: '2px solid #10b981' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalProofFile(null);
+                              setModalProofPreview('');
+                            }}
+                            style={{
+                              position: 'absolute',
+                              top: '-6px',
+                              right: '-6px',
+                              width: '18px',
+                              height: '18px',
+                              borderRadius: '999px',
+                              border: 'none',
+                              background: '#ef4444',
+                              color: '#fff',
+                              fontSize: '0.7rem',
+                              cursor: 'pointer',
+                              lineHeight: 1,
+                            }}
+                            title="Remove selected proof photo"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

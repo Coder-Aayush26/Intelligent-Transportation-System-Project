@@ -16,7 +16,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
-from PIL import Image, ImageFilter, ImageStat
+from PIL import Image, ImageFilter, ImageOps, ImageStat
 import requests
 
 load_dotenv()
@@ -738,3 +738,58 @@ async def adjust_user_reliability(
         return None
 
     return new_score
+
+
+def sanitize_image_bytes(raw_bytes: bytes, max_dimension: int = 1280, quality: int = 85) -> Tuple[bytes, str]:
+    """Strip EXIF/GPS metadata and downscale oversized images to at most `max_dimension` px.
+
+    Returns (clean_bytes, mime_type). Re-encoding into a fresh Image removes camera model,
+    serial tags, and embedded EXIF GPS coordinates while preserving visual orientation.
+    """
+    img = Image.open(io.BytesIO(raw_bytes))
+    img = ImageOps.exif_transpose(img)
+
+    if max(img.size) > max_dimension:
+        resampling = getattr(Image, "Resampling", Image).LANCZOS
+        img.thumbnail((max_dimension, max_dimension), resampling)
+
+    has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+    out_buf = io.BytesIO()
+    if has_alpha:
+        clean_img = Image.new("RGBA", img.size)
+        clean_img.paste(img.convert("RGBA"))
+        clean_img.save(out_buf, format="PNG", optimize=True)
+        return out_buf.getvalue(), "image/png"
+
+    clean_img = Image.new("RGB", img.size)
+    clean_img.paste(img.convert("RGB"))
+    clean_img.save(out_buf, format="JPEG", quality=quality, optimize=True)
+    return out_buf.getvalue(), "image/jpeg"
+
+
+def sanitize_uploaded_media_urls(media_urls: Optional[List[str]], max_dimension: int = 1280) -> List[str]:
+    """Strip EXIF metadata and downscale inline data:image/* payloads before persistence."""
+    if not media_urls:
+        return []
+
+    sanitized: List[str] = []
+    for url in media_urls:
+        if not isinstance(url, str) or not url.startswith("data:image/"):
+            sanitized.append(url)
+            continue
+
+        try:
+            _, b64_part = url.split(",", 1)
+            b64_clean = b64_part.strip()
+            missing_pad = len(b64_clean) % 4
+            if missing_pad:
+                b64_clean += "=" * (4 - missing_pad)
+            raw = base64.b64decode(b64_clean)
+            clean_bytes, out_mime = sanitize_image_bytes(raw, max_dimension=max_dimension)
+            clean_b64 = base64.b64encode(clean_bytes).decode("utf-8")
+            sanitized.append(f"data:{out_mime};base64,{clean_b64}")
+        except Exception as exc:
+            logger.warning("Could not sanitize inline image payload: %s", exc)
+            sanitized.append(url)
+
+    return sanitized

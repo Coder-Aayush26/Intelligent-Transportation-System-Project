@@ -8,7 +8,7 @@ import {
 import { mapLegend, CATEGORY_STYLES } from '../../data/mockData';
 import { useAppLocation } from '../../context/LocationContext';
 import { verifyIncident } from '../../api/incidents';
-import { getFavoriteRoutes, getRoutePolyline, subscribeFavorites } from '../../services/favoritesStorage';
+import { getFavoriteRoutes, getRoutePolyline, subscribeFavorites, checkRouteIncidents } from '../../services/favoritesStorage';
 import AddFavoriteModal from '../common/AddFavoriteModal';
 import './LiveMap.css';
 
@@ -287,6 +287,11 @@ export default function LiveMap({
     };
   }, [routeParam]);
 
+  const inspectedRouteHazards = useMemo(() => {
+    if (!inspectedRoute) return [];
+    return checkRouteIncidents(inspectedRoute, incidents, 450, routePolyline);
+  }, [inspectedRoute, incidents, routePolyline]);
+
   const handleClearInspectedRoute = () => {
     setInspectedRoute(null);
     setRoutePolyline([]);
@@ -457,6 +462,11 @@ export default function LiveMap({
               <div className="mirc-top">
                 <span className="mirc-badge">INSPECTING ROUTE</span>
                 <span className="mirc-title">{inspectedRoute.name}</span>
+                <span className={`mirc-hazard-pill ${inspectedRouteHazards.length > 0 ? 'has-hazard' : 'is-clear'}`}>
+                  {inspectedRouteHazards.length > 0
+                    ? `⚠ ${inspectedRouteHazards.length} active hazard${inspectedRouteHazards.length > 1 ? 's' : ''} (450m)`
+                    : '✓ Clear'}
+                </span>
               </div>
               <span className="mirc-sub">
                 {inspectedRoute.distance ? `${inspectedRoute.distance} • ` : ''}

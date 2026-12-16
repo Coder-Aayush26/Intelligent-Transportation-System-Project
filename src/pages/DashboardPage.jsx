@@ -1,5 +1,7 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { fetchIncidents, fetchStats } from '../api/incidents';
+import { evaluateMonitoredRoutes, subscribeFavorites } from '../services/favoritesStorage';
 import { useAppLocation } from '../context/LocationContext';
 import { useRealtime } from '../context/RealtimeContext';
 import { mapLegend, incidents as mockIncidents } from '../data/mockData';
@@ -16,6 +18,7 @@ const EMPTY_STATS = [
 ];
 
 export default function DashboardPage() {
+  const navigate = useNavigate();
   const { 
     permissionState, 
     locationError, 
@@ -27,6 +30,8 @@ export default function DashboardPage() {
   const [stats, setStats] = useState(EMPTY_STATS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [routeAlerts, setRouteAlerts] = useState([]);
+  const [dismissedRouteAlertKey, setDismissedRouteAlertKey] = useState('');
 
   // Category filter state (all enabled by default)
   const [activeCategories, setActiveCategories] = useState(() => {
@@ -188,6 +193,31 @@ export default function DashboardPage() {
     });
   }, [incidents, activeCategories, activeSeverity]);
 
+  useEffect(() => {
+    let active = true;
+    const runEvaluation = async () => {
+      try {
+        const matches = await evaluateMonitoredRoutes(incidents, 450);
+        if (active) setRouteAlerts(matches);
+      } catch {
+        if (active) setRouteAlerts([]);
+      }
+    };
+    runEvaluation();
+    const unsubFavs = subscribeFavorites(runEvaluation);
+    return () => {
+      active = false;
+      unsubFavs();
+    };
+  }, [incidents]);
+
+  const routeAlertSummaryKey = useMemo(
+    () => routeAlerts.map((a) => `${a.route.id}:${a.count}`).join('|'),
+    [routeAlerts]
+  );
+
+  const primaryRouteAlert = routeAlerts.length > 0 ? routeAlerts[0] : null;
+
   return (
     <div className="dashboard-container">
       {/* ── Error Banner with Retry ── */}
@@ -214,6 +244,41 @@ export default function DashboardPage() {
           >
             ✕
           </button>
+        </div>
+      )}
+
+      {/* ── Route-Aware Polyline Hazard Alert Banner ── */}
+      {primaryRouteAlert && dismissedRouteAlertKey !== routeAlertSummaryKey && (
+        <div className="dash-route-banner" role="alert">
+          <div className="dash-route-banner-text">
+            <span>⚠️</span>
+            <span>
+              <b>
+                {primaryRouteAlert.count} active hazard{primaryRouteAlert.count > 1 ? 's' : ''}
+              </b>{' '}
+              along your <b>{primaryRouteAlert.route.name}</b> route ({primaryRouteAlert.route.from.split(',')[0]} → {primaryRouteAlert.route.to.split(',')[0]})
+              {routeAlerts.length > 1
+                ? ` • +${routeAlerts.length - 1} other monitored route${routeAlerts.length > 2 ? 's' : ''}`
+                : ''}
+            </span>
+          </div>
+          <div className="dash-route-banner-actions">
+            <button
+              type="button"
+              className="dash-route-inspect-btn"
+              onClick={() => navigate(`/app/dashboard?route=${encodeURIComponent(primaryRouteAlert.route.id)}`)}
+            >
+              Inspect Route
+            </button>
+            <button
+              type="button"
+              className="dash-dismiss-btn"
+              onClick={() => setDismissedRouteAlertKey(routeAlertSummaryKey)}
+              aria-label="Dismiss route hazard alert"
+            >
+              ✕
+            </button>
+          </div>
         </div>
       )}
 

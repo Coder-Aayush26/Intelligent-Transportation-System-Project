@@ -82,6 +82,8 @@ class IncidentOut(BaseModel):
     reportCount: int = 1
     isConsolidated: bool = False
     reports: List[IncidentReportOut] = []
+    auditLog: List[Dict[str, Any]] = []
+    resolutionMediaUrls: List[str] = []
 
     @classmethod
     def from_mongo_doc(cls, inc: dict, verif_list: list[dict]):
@@ -173,6 +175,23 @@ class IncidentOut(BaseModel):
                 reliabilities.append(float(v["reliability_score"]))
         avg_rel = round(sum(reliabilities) / len(reliabilities), 1) if reliabilities else 4.0
 
+        raw_audit = inc.get("audit_log") or []
+        audit_out: List[Dict[str, Any]] = []
+        for entry in raw_audit:
+            ts = entry.get("timestamp")
+            audit_out.append({
+                "action": entry.get("action", "Updated"),
+                "status": entry.get("status", status_val),
+                "actor": entry.get("actor", "System"),
+                "actorRole": entry.get("actor_role", "citizen"),
+                "notes": entry.get("notes", ""),
+                "mediaUrls": entry.get("media_urls") or [],
+                "timestamp": _format_dt(ts) if isinstance(ts, datetime) else (str(ts) if ts else ""),
+                "relativeTime": _relative_time(ts) if isinstance(ts, datetime) else "",
+            })
+
+        res_media = list(inc.get("resolution_media_urls") or [])
+
         return cls(
             id=inc.get("id") or str(inc.get("_id", "")),
             category=inc.get("category", "Unknown"),
@@ -208,6 +227,8 @@ class IncidentOut(BaseModel):
             reportCount=report_count,
             isConsolidated=is_consolidated,
             reports=reports_out,
+            auditLog=audit_out,
+            resolutionMediaUrls=res_media,
         )
 
 
@@ -217,6 +238,8 @@ class IncidentResolutionUpdate(BaseModel):
     action_taken: Optional[str] = None
     assigned_unit: Optional[str] = None
     is_active: Optional[bool] = None
+    resolution_media_urls: Optional[List[str]] = None
+    clearance_photo_url: Optional[str] = None
 
 
 # ---------- Verification ----------
@@ -226,6 +249,7 @@ class VerificationCreate(BaseModel):
     user_id: Optional[Any] = None
     user_lat: Optional[float] = None
     user_lng: Optional[float] = None
+    proof_photo_url: Optional[str] = None
 
 
 class VerificationOut(BaseModel):

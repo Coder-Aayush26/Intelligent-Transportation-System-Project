@@ -183,41 +183,57 @@ export default function AnalyticsPage() {
               </tr>
             </thead>
             <tbody>
-              {hotspotData.corridors.map((c) => {
-                const levelClass =
-                  c.danger_score >= 80 ? 'level-severe' : c.danger_score >= 60 ? 'level-high' : 'level-moderate';
-                return (
-                  <tr key={c.id}>
-                    <td className="corridor-name-cell">
-                      <strong>{c.name}</strong>
-                      <span className="corridor-rec-snippet">{c.active_incidents} active hazards currently</span>
-                    </td>
-                    <td>
-                      <span className={`danger-pill ${levelClass}`}>
-                        {c.danger_score}/100 • {c.danger_level}
-                      </span>
-                    </td>
-                    <td>
-                      <strong>{c.incident_count}</strong> reports
-                    </td>
-                    <td>
-                      <span style={{ fontWeight: 600, color: '#334155' }}>{c.primary_hazard}</span>
-                    </td>
-                    <td style={{ maxWidth: '300px', fontSize: '0.8rem', color: '#475569' }}>
-                      {c.recommendation}
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="focus-corridor-btn"
-                        onClick={() => handleFocusCorridor(c.center)}
-                      >
-                        Focus on Map
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
+              {hotspotData.corridors.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={6}
+                    style={{
+                      textAlign: 'center',
+                      padding: '1.75rem 1rem',
+                      color: '#64748b',
+                      fontSize: '0.88rem',
+                    }}
+                  >
+                    No clustered hazard corridors detected in this area for the selected timeframe yet. New verified geo-tagged reports automatically form dynamic corridors.
+                  </td>
+                </tr>
+              ) : (
+                hotspotData.corridors.map((c) => {
+                  const levelClass =
+                    c.danger_score >= 80 ? 'level-severe' : c.danger_score >= 60 ? 'level-high' : 'level-moderate';
+                  return (
+                    <tr key={c.id}>
+                      <td className="corridor-name-cell">
+                        <strong>{c.name}</strong>
+                        <span className="corridor-rec-snippet">{c.active_incidents} active hazards currently</span>
+                      </td>
+                      <td>
+                        <span className={`danger-pill ${levelClass}`}>
+                          {c.danger_score}/100 • {c.danger_level}
+                        </span>
+                      </td>
+                      <td>
+                        <strong>{c.incident_count}</strong> reports
+                      </td>
+                      <td>
+                        <span style={{ fontWeight: 600, color: '#334155' }}>{c.primary_hazard}</span>
+                      </td>
+                      <td style={{ maxWidth: '300px', fontSize: '0.8rem', color: '#475569' }}>
+                        {c.recommendation}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="focus-corridor-btn"
+                          onClick={() => handleFocusCorridor(c.center)}
+                        >
+                          Focus on Map
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

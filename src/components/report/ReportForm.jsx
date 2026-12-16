@@ -3,11 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { INCIDENT_CATEGORIES } from '../../data/mockData';
 import { apiFetch } from '../../api/client';
 import { useAppLocation } from '../../context/LocationContext';
-import {
-  compressImageFileToDataUrl,
-  captureVideoThumbnailDataUrl,
-  readFileAsDataUrl,
-} from '../../utils/media';
+import { uploadSanitizedIncidentMedia } from '../../utils/media';
+import { enqueueOfflineReport, isRetryableOfflineError } from '../../services/offlineQueue';
 import Button from '../common/Button';
 import './ReportForm.css';
 
@@ -37,6 +34,7 @@ export default function ReportForm({ onLocationAcquired }) {
 
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [offlineQueued, setOfflineQueued] = useState(false);
   const [error, setError] = useState('');
   const [submissionResult, setSubmissionResult] = useState(null);
   const [nearbyDuplicateNotice, setNearbyDuplicateNotice] = useState(null);
@@ -93,6 +91,7 @@ export default function ReportForm({ onLocationAcquired }) {
     event.preventDefault();
     setSubmitting(true);
     setError('');
+    setOfflineQueued(false);
 
     // Media is mandatory for Stage-1 AI assessment
     if (!file) {
@@ -128,68 +127,55 @@ export default function ReportForm({ onLocationAcquired }) {
 
     try {
       if (file) {
-        const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || 'hb0sukix';
-        const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'its_app_uploads';
+        uploadedUrls = await uploadSanitizedIncidentMedia(file);
+      }
 
-        try {
-          const formData = new FormData();
-          formData.append('file', file);
-          formData.append('upload_preset', uploadPreset);
+      const incidentPayload = {
+        category,
+        severity: severity || 'Medium',
+        description,
+        lat: locLat,
+        lng: locLng,
+        location: shortLocation,
+        full_location: finalAddress,
+        media_urls: uploadedUrls,
+      };
 
-          const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
-            method: 'POST',
-            body: formData,
-          });
-
-          if (uploadRes.ok) {
-            const uploadData = await uploadRes.json();
-            if (uploadData.secure_url) {
-              uploadedUrls.push(uploadData.secure_url);
-            }
-          }
-        } catch (uploadErr) {
-          console.warn('Cloudinary upload error, using local compressed fallback:', uploadErr);
-        }
-
-        // Fallback: Compress image (or extract video frame) before inline base64 encoding so payloads stay compact
-        if (uploadedUrls.length === 0) {
-          const isVideoFile = Boolean(file.type && file.type.startsWith('video/'));
-          if (isVideoFile) {
-            const thumbUrl = await captureVideoThumbnailDataUrl(file);
-            if (thumbUrl) {
-              uploadedUrls.push(thumbUrl);
-            } else if (file.size <= 3 * 1024 * 1024) {
-              uploadedUrls.push(await readFileAsDataUrl(file));
-            } else {
-              throw new Error('Video cloud upload unavailable and clip exceeds the 3 MB inline fallback limit. Please upload a photo or shorter clip.');
-            }
-          } else {
-            const dataUrl = await compressImageFileToDataUrl(file);
-            if (dataUrl) {
-              if (dataUrl.length > 5 * 1024 * 1024) {
-                throw new Error('Compressed image still exceeds the 5 MB upload limit. Please choose a smaller image.');
-              }
-              uploadedUrls.push(dataUrl);
-            }
-          }
-        }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await enqueueOfflineReport(incidentPayload);
+        setOfflineQueued(true);
+        setSuccess(true);
+        setSubmitting(false);
+        return;
       }
 
       const createdData = await apiFetch('/incidents', {
         method: 'POST',
-        body: JSON.stringify({ 
-          category, 
-          severity: severity || 'Medium', 
-          description,
-          lat: locLat,
-          lng: locLng,
-          location: shortLocation,
-          full_location: finalAddress,
-          media_urls: uploadedUrls 
-        }),
+        body: JSON.stringify(incidentPayload),
       });
       setSubmissionResult(createdData);
     } catch (submissionError) {
+      if (isRetryableOfflineError(submissionError)) {
+        try {
+          const retryPayload = {
+            category,
+            severity: severity || 'Medium',
+            description,
+            lat: locLat,
+            lng: locLng,
+            location: shortLocation,
+            full_location: finalAddress,
+            media_urls: uploadedUrls,
+          };
+          await enqueueOfflineReport(retryPayload);
+          setOfflineQueued(true);
+          setSuccess(true);
+          setSubmitting(false);
+          return;
+        } catch {
+          // Fall through to normal error reporting if IndexedDB storage fails
+        }
+      }
       setError(submissionError instanceof Error
         ? submissionError.message
         : 'Unable to submit the report. Please try again.');
@@ -203,6 +189,29 @@ export default function ReportForm({ onLocationAcquired }) {
   }
 
   if (success) {
+    if (offlineQueued) {
+      return (
+        <div className="form-card">
+          <div
+            className="success-banner"
+            style={{ background: '#fffbeb', color: '#92400e', borderColor: '#fde68a' }}
+          >
+            <div style={{ fontWeight: 800, fontSize: 14 }}>
+              📡 Connection Offline — Saved to Sync Queue
+            </div>
+            <div style={{ marginTop: 6, fontSize: 13, lineHeight: 1.45 }}>
+              Your <b>{category}</b> report near <b>{locAddress}</b> (with EXIF-stripped evidence) is stored safely in IndexedDB and will upload automatically as soon as connectivity returns.
+            </div>
+          </div>
+          <div className="form-actions" style={{ justifyContent: 'center', marginTop: 14 }}>
+            <Button type="button" onClick={() => navigate('/app/dashboard')}>
+              Return to Live Map
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
     const isCorroborated = submissionResult?.isConsolidated || (submissionResult?.reportCount > 1);
     return (
       <div className="form-card">

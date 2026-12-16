@@ -13,6 +13,7 @@ import {
   getFavoritePlaces, 
   deleteFavoritePlace, 
   subscribeFavorites,
+  getRoutePolyline,
   checkRouteIncidents 
 } from '../services/favoritesStorage';
 import { fetchIncidents } from '../api/incidents';
@@ -30,6 +31,7 @@ export default function FavoritesPage() {
   const [routes, setRoutes] = useState(getFavoriteRoutes);
   const [places, setPlaces] = useState(getFavoritePlaces);
   const [incidents, setIncidents] = useState([]);
+  const [routePolylines, setRoutePolylines] = useState({});
   const [loadingIncidents, setLoadingIncidents] = useState(false);
   const [activeTab, setActiveTab] = useState('routes'); // 'routes' | 'places'
 
@@ -126,11 +128,37 @@ export default function FavoritesPage() {
     navigate(`/app/dashboard?route=${encodeURIComponent(route.id)}`);
   };
 
-  // Calculate live safety report for all routes
+  useEffect(() => {
+    let isCurrent = true;
+    const resolvePolylines = async () => {
+      const entries = await Promise.all(
+        routes.map(async (r) => {
+          if (!r?.fromCoords || !r?.toCoords) return [r.id, null];
+          try {
+            const pts = await getRoutePolyline(r.fromCoords, r.toCoords);
+            return [r.id, pts];
+          } catch {
+            return [r.id, null];
+          }
+        })
+      );
+      if (isCurrent) {
+        setRoutePolylines(Object.fromEntries(entries));
+      }
+    };
+    if (routes.length > 0) {
+      resolvePolylines();
+    }
+    return () => {
+      isCurrent = false;
+    };
+  }, [routes]);
+
+  // Calculate live safety report along each route polyline (450m corridor)
   const routeStatusMap = useMemo(() => {
     const map = {};
     routes.forEach((route) => {
-      const near = checkRouteIncidents(route, incidents, 2500);
+      const near = checkRouteIncidents(route, incidents, 450, routePolylines[route.id]);
       map[route.id] = {
         hasIncidents: near.length > 0,
         incidentCount: near.length,
@@ -138,7 +166,7 @@ export default function FavoritesPage() {
       };
     });
     return map;
-  }, [routes, incidents]);
+  }, [routes, incidents, routePolylines]);
 
   const totalHazardsOnRoutes = useMemo(() => {
     return Object.values(routeStatusMap).filter((s) => s.hasIncidents).length;
@@ -333,7 +361,7 @@ export default function FavoritesPage() {
                         <>
                           <AlertTriangle size={14} />
                           <span>
-                            <b>{status.incidentCount} active hazard(s)</b> near this route path
+                            <b>{status.incidentCount} active hazard{status.incidentCount > 1 ? 's' : ''}</b> along your {route.name} route
                           </span>
                         </>
                       ) : (
