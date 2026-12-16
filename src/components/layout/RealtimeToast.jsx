@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { X, MapPin } from 'lucide-react';
-import { useRealtime } from '../../context/RealtimeContext';
+import { useRealtime } from '../../context/useRealtime';
 import './RealtimeToast.css';
 
 export default function RealtimeToast() {

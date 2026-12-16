@@ -12,9 +12,9 @@ import {
   uploadSanitizedIncidentMedia,
   isVideoMediaUrl,
 } from '../utils/media';
-import { useRealtime } from '../context/RealtimeContext';
-import { useAuth } from '../context/AuthContext';
-import { useAppLocation } from '../context/LocationContext';
+import { useRealtime } from '../context/useRealtime';
+import { useAuth } from '../context/useAuth';
+import { useAppLocation } from '../context/useAppLocation';
 import ConfirmModal from '../components/common/ConfirmModal';
 import LocationPromptModal from '../components/common/LocationPromptModal';
 import './AuthorityPortalPage.css';
@@ -160,7 +160,13 @@ export default function AuthorityPortalPage() {
   }, [activeTab, isAuthorized]);
 
   useEffect(() => {
-    loadIncidents();
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadIncidents();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadIncidents]);
 
   useEffect(() => {

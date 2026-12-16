@@ -1,9 +1,8 @@
-import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { reverseGeocode } from '../api/location';
 import { updateUserLocation } from '../api/users';
-import { useAuth } from './AuthContext';
-
-const LocationContext = createContext(null);
+import { useAuth } from './useAuth';
+import { LocationContext } from './useAppLocation';
 
 const DEFAULT_CENTER = {
   lat: 22.7196,
@@ -27,7 +26,7 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 }
 
 export function LocationProvider({ children }) {
-  const { user, isLoggedIn } = useAuth();
+  const { isLoggedIn } = useAuth();
   const watchIdRef = useRef(null);
   const lastSavedCoordsRef = useRef({ lat: null, lng: null, time: 0 });
   const lastGeocodedRef = useRef({ lat: null, lng: null, label: '' });
@@ -326,7 +325,8 @@ export function LocationProvider({ children }) {
     }
 
     if (!isDismissed) {
-      setIsLocationPromptOpen(true);
+      const openTimer = setTimeout(() => setIsLocationPromptOpen(true), 0);
+      return () => clearTimeout(openTimer);
     }
   }, [isLoggedIn, permissionState, requestDeviceLocation, syncLocationWithBackend]);
 
@@ -480,12 +480,4 @@ export function LocationProvider({ children }) {
       {children}
     </LocationContext.Provider>
   );
-}
-
-export function useAppLocation() {
-  const context = useContext(LocationContext);
-  if (!context) {
-    throw new Error('useAppLocation must be used within a LocationProvider');
-  }
-  return context;
 }

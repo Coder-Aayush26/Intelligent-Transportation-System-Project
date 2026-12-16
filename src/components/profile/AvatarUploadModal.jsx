@@ -2,14 +2,14 @@ import { useState, useRef, useEffect } from 'react';
 import Button from '../common/Button';
 import UserAvatar from '../common/UserAvatar';
 import { updateUserProfile } from '../../api/users';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import './AvatarUploadModal.css';
 
 const MAX_SIZE_MB = 5;
 const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
-export default function AvatarUploadModal({ isOpen, user, onClose, onUpdated }) {
+function AvatarUploadModalBody({ user, onClose, onUpdated }) {
   const { updateAuthUser } = useAuth();
   const fileInputRef = useRef(null);
 
@@ -19,7 +19,7 @@ export default function AvatarUploadModal({ isOpen, user, onClose, onUpdated }) 
   const [error, setError] = useState('');
   const [uploadProgress, setUploadProgress] = useState('');
 
-  // Clean up object URLs when modal closes or file changes
+  // Clean up object URLs when modal unmounts or file changes
   useEffect(() => {
     return () => {
       if (previewUrl && previewUrl.startsWith('blob:')) {
@@ -29,16 +29,6 @@ export default function AvatarUploadModal({ isOpen, user, onClose, onUpdated }) 
   }, [previewUrl]);
 
   useEffect(() => {
-    if (!isOpen) {
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      setError('');
-      setUploadProgress('');
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && !loading) {
         onClose();
@@ -46,9 +36,7 @@ export default function AvatarUploadModal({ isOpen, user, onClose, onUpdated }) 
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, loading, onClose]);
-
-  if (!isOpen) return null;
+  }, [loading, onClose]);
 
   const handleFileChange = (e) => {
     setError('');
@@ -214,4 +202,10 @@ export default function AvatarUploadModal({ isOpen, user, onClose, onUpdated }) 
       </div>
     </div>
   );
+}
+
+export default function AvatarUploadModal(props) {
+  if (!props.isOpen) return null;
+  const modalKey = props.user?.avatarUrl || 'avatar-upload';
+  return <AvatarUploadModalBody key={modalKey} {...props} />;
 }

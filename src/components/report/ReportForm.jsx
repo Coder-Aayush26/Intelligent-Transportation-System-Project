@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { INCIDENT_CATEGORIES } from '../../data/mockData';
 import { apiFetch } from '../../api/client';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAppLocation } from '../../context/useAppLocation';
 import { uploadSanitizedIncidentMedia } from '../../utils/media';
 import { enqueueOfflineReport, isRetryableOfflineError } from '../../services/offlineQueue';
 import Button from '../common/Button';
@@ -21,15 +21,10 @@ export default function ReportForm({ onLocationAcquired }) {
   const [description, setDescription] = useState('');
   const [file, setFile] = useState(null);
 
-  // Derive initial location from authenticated session
-  const defaultLat = selectedLocation?.lat ?? deviceLocation?.lat ?? 22.7196;
-  const defaultLng = selectedLocation?.lng ?? deviceLocation?.lng ?? 75.8577;
-  const defaultAddress = selectedLocation?.label ?? deviceLocation?.locality ?? DEFAULT_ADDRESS;
-
-  // Active location state (synchronized from session)
-  const [locLat, setLocLat] = useState(defaultLat);
-  const [locLng, setLocLng] = useState(defaultLng);
-  const [locAddress, setLocAddress] = useState(defaultAddress);
+  // Derive active location directly from session/device context
+  const locLat = selectedLocation?.lat ?? deviceLocation?.lat ?? 22.7196;
+  const locLng = selectedLocation?.lng ?? deviceLocation?.lng ?? 75.8577;
+  const locAddress = selectedLocation?.label ?? deviceLocation?.locality ?? DEFAULT_ADDRESS;
   const [landmarkDetail, setLandmarkDetail] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
@@ -39,23 +34,16 @@ export default function ReportForm({ onLocationAcquired }) {
   const [submissionResult, setSubmissionResult] = useState(null);
   const [nearbyDuplicateNotice, setNearbyDuplicateNotice] = useState(null);
 
-  // Synchronize location whenever session or selected location updates
+  // Notify parent when location details change
   useEffect(() => {
-    const lat = selectedLocation?.lat ?? deviceLocation?.lat ?? 22.7196;
-    const lng = selectedLocation?.lng ?? deviceLocation?.lng ?? 75.8577;
-    const address = selectedLocation?.label ?? deviceLocation?.locality ?? DEFAULT_ADDRESS;
-    setLocLat(lat);
-    setLocLng(lng);
-    setLocAddress(address);
-
-    const combinedAddress = landmarkDetail.trim() ? `${landmarkDetail.trim()}, ${address}` : address;
+    const combinedAddress = landmarkDetail.trim() ? `${landmarkDetail.trim()}, ${locAddress}` : locAddress;
     onLocationAcquired?.({
-      lat,
-      lng,
+      lat: locLat,
+      lng: locLng,
       address: combinedAddress,
       timestamp: new Date().toLocaleString(),
     });
-  }, [selectedLocation, deviceLocation, landmarkDetail, onLocationAcquired]);
+  }, [locLat, locLng, locAddress, landmarkDetail, onLocationAcquired]);
 
   // Check for nearby active incidents of the same category within ~100m
   useEffect(() => {

@@ -1,10 +1,10 @@
-import { useEffect, useState, useMemo, useRef, useCallback } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet.heat';
-import { Layers, Sliders, AlertTriangle, Navigation, MapPin } from 'lucide-react';
-import { useAppLocation } from '../../context/LocationContext';
-import { useAuth } from '../../context/AuthContext';
+import { Layers, Navigation } from 'lucide-react';
+import { useAppLocation } from '../../context/useAppLocation';
+import { useAuth } from '../../context/useAuth';
 import './HeatmapMap.css';
 
 /**

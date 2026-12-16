@@ -1,24 +1,16 @@
 import { useState, useEffect } from 'react';
 import Button from '../common/Button';
 import { updateUserProfile } from '../../api/users';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import './EditProfileModal.css';
 
-export default function EditProfileModal({ isOpen, user, onClose, onUpdated }) {
+function EditProfileModalBody({ user, onClose, onUpdated }) {
   const { updateAuthUser } = useAuth();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => user?.fullName || user?.name || '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user) {
-      setName(user.fullName || user.name || '');
-      setError('');
-    }
-  }, [user, isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && !loading) {
         onClose();
@@ -26,9 +18,7 @@ export default function EditProfileModal({ isOpen, user, onClose, onUpdated }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, loading, onClose]);
-
-  if (!isOpen) return null;
+  }, [loading, onClose]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -123,4 +113,10 @@ export default function EditProfileModal({ isOpen, user, onClose, onUpdated }) {
       </div>
     </div>
   );
+}
+
+export default function EditProfileModal(props) {
+  if (!props.isOpen) return null;
+  const modalKey = props.user?.id || props.user?.name || 'edit-profile';
+  return <EditProfileModalBody key={modalKey} {...props} />;
 }

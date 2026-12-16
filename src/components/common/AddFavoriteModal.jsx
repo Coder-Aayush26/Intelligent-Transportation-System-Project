@@ -3,7 +3,7 @@ import {
   X, Navigation, MapPin, Plus, Car, Bike, Bus, 
   Home, Briefcase, GraduationCap, Train, ShieldCheck, Check, Loader2
 } from 'lucide-react';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAppLocation } from '../../context/useAppLocation';
 import { 
   saveFavoriteRoute, 
   saveFavoritePlace, 
@@ -16,25 +16,30 @@ import {
 import { geocodeSearch } from '../../api/location';
 import './AddFavoriteModal.css';
 
-export default function AddFavoriteModal({ 
-  isOpen, 
-  onClose, 
+function AddFavoriteModalContent({
+  onClose,
   defaultTab = 'route',
-  itemToEdit = null 
+  itemToEdit = null,
 }) {
-  const { deviceLocation, selectedLocation, requestDeviceLocation } = useAppLocation();
-  const [activeTab, setActiveTab] = useState(defaultTab); // 'route' | 'place'
+  const { deviceLocation, requestDeviceLocation } = useAppLocation();
+  const isRouteEdit = Boolean(itemToEdit && itemToEdit.from !== undefined);
+  const isPlaceEdit = Boolean(itemToEdit && itemToEdit.from === undefined);
+  const [activeTab, setActiveTab] = useState(() => {
+    if (isRouteEdit) return 'route';
+    if (isPlaceEdit) return 'place';
+    return defaultTab;
+  }); // 'route' | 'place'
 
   // Route Form State
-  const [routeName, setRouteName] = useState('');
-  const [origin, setOrigin] = useState('');
-  const [destination, setDestination] = useState('');
-  const [originCoords, setOriginCoords] = useState(null);
-  const [destinationCoords, setDestinationCoords] = useState(null);
-  const [mode, setMode] = useState('driving');
-  const [estDistance, setEstDistance] = useState('');
-  const [estTime, setEstTime] = useState('');
-  const [notify, setNotify] = useState(true);
+  const [routeName, setRouteName] = useState(() => (isRouteEdit ? itemToEdit.name || '' : ''));
+  const [origin, setOrigin] = useState(() => (isRouteEdit ? itemToEdit.from || '' : ''));
+  const [destination, setDestination] = useState(() => (isRouteEdit ? itemToEdit.to || '' : ''));
+  const [originCoords, setOriginCoords] = useState(() => (isRouteEdit ? itemToEdit.fromCoords || null : null));
+  const [destinationCoords, setDestinationCoords] = useState(() => (isRouteEdit ? itemToEdit.toCoords || null : null));
+  const [mode, setMode] = useState(() => (isRouteEdit ? itemToEdit.mode || 'driving' : 'driving'));
+  const [estDistance, setEstDistance] = useState(() => (isRouteEdit ? itemToEdit.distance || '' : ''));
+  const [estTime, setEstTime] = useState(() => (isRouteEdit ? itemToEdit.estTime || '' : ''));
+  const [notify, setNotify] = useState(() => (isRouteEdit ? itemToEdit.notify ?? true : true));
 
   // Suggestions state
   const [originSuggestions, setOriginSuggestions] = useState([]);
@@ -50,10 +55,12 @@ export default function AddFavoriteModal({
   const [isLocatingPlace, setIsLocatingPlace] = useState(false);
 
   // Place Form State
-  const [placeName, setPlaceName] = useState('');
-  const [placeAddress, setPlaceAddress] = useState('');
-  const [placeCoords, setPlaceCoords] = useState(null);
-  const [placeType, setPlaceType] = useState('home');
+  const [placeName, setPlaceName] = useState(() => (isPlaceEdit ? itemToEdit.name || '' : ''));
+  const [placeAddress, setPlaceAddress] = useState(() => (isPlaceEdit ? itemToEdit.address || '' : ''));
+  const [placeCoords, setPlaceCoords] = useState(() => (
+    isPlaceEdit && itemToEdit.lat ? { lat: itemToEdit.lat, lng: itemToEdit.lng } : null
+  ));
+  const [placeType, setPlaceType] = useState(() => (isPlaceEdit ? itemToEdit.type || 'home' : 'home'));
 
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -64,52 +71,6 @@ export default function AddFavoriteModal({
   const placeWrapRef = useRef(null);
   const originTimerRef = useRef(null);
   const destTimerRef = useRef(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    if (itemToEdit) {
-      if (itemToEdit.from !== undefined) {
-        // It's a route
-        setActiveTab('route');
-        setRouteName(itemToEdit.name || '');
-        setOrigin(itemToEdit.from || '');
-        setDestination(itemToEdit.to || '');
-        setOriginCoords(itemToEdit.fromCoords || null);
-        setDestinationCoords(itemToEdit.toCoords || null);
-        setMode(itemToEdit.mode || 'driving');
-        setEstDistance(itemToEdit.distance || '');
-        setEstTime(itemToEdit.estTime || '');
-        setNotify(itemToEdit.notify ?? true);
-      } else {
-        // It's a place
-        setActiveTab('place');
-        setPlaceName(itemToEdit.name || '');
-        setPlaceAddress(itemToEdit.address || '');
-        setPlaceCoords(itemToEdit.lat ? { lat: itemToEdit.lat, lng: itemToEdit.lng } : null);
-        setPlaceType(itemToEdit.type || 'home');
-      }
-    } else {
-      setActiveTab(defaultTab);
-      setRouteName('');
-      setOrigin('');
-      setDestination('');
-      setOriginCoords(null);
-      setDestinationCoords(null);
-      setMode('driving');
-      setEstDistance('');
-      setEstTime('');
-      setNotify(true);
-      setPlaceName('');
-      setPlaceAddress('');
-      setPlaceCoords(null);
-      setPlaceType('home');
-    }
-    setFormError('');
-    setOriginSuggestions([]);
-    setDestSuggestions([]);
-    setPlaceSuggestions([]);
-  }, [isOpen, itemToEdit, defaultTab]);
 
   // Click outside to close suggestion dropdowns
   useEffect(() => {
@@ -127,8 +88,6 @@ export default function AddFavoriteModal({
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
-
-  if (!isOpen) return null;
 
   // ── Acquire True GPS Position for Starting Point ──
   const handleUseCurrentLocationForOrigin = async () => {
@@ -976,4 +935,10 @@ export default function AddFavoriteModal({
       </div>
     </div>
   );
+}
+
+export default function AddFavoriteModal(props) {
+  if (!props.isOpen) return null;
+  const modalKey = `${props.defaultTab || 'route'}-${props.itemToEdit?.id || 'new'}`;
+  return <AddFavoriteModalContent key={modalKey} {...props} />;
 }

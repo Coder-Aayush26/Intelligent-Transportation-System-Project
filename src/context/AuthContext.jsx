@@ -4,17 +4,16 @@
  * Sessions remain active until the user logs out or the token expires.
  * On app load, validates the active session with the backend so user state is restored.
  */
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { apiFetch, clearApiCache } from '../api/client';
-
-const AuthContext = createContext(null);
+import { AuthContext } from './useAuth';
 
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem('its_token') || null);
   const [user, setUser] = useState(() => {
     try { return JSON.parse(localStorage.getItem('its_user') || 'null'); } catch { return null; }
   });
-  const [sessionLoading, setSessionLoading] = useState(true);
+  const [sessionLoading, setSessionLoading] = useState(() => Boolean(localStorage.getItem('its_token')));
 
   const _persist = (tok, usr) => {
     setToken(tok);
@@ -54,7 +53,6 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     const storedToken = localStorage.getItem('its_token');
     if (!storedToken) {
-      setSessionLoading(false);
       return;
     }
 
@@ -246,10 +244,4 @@ export function AuthProvider({ children }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used inside <AuthProvider>');
-  return ctx;
 }

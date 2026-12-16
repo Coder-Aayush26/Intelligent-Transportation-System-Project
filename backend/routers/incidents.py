@@ -7,9 +7,10 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
-from ..database import get_db
+from ..database import get_db, batch_fetch_verifications
 from ..schemas import IncidentCreate, IncidentOut, StatsOut, IncidentResolutionUpdate
 from ..auth import get_current_user, get_current_user_optional, get_current_authority_user
 from ..realtime import realtime_manager
@@ -195,7 +196,7 @@ async def list_incidents(
         from ..seed import SEED_INCIDENTS
         incidents = [dict(s) for s in SEED_INCIDENTS]
 
-    result = []
+    candidates = []
     for inc in incidents:
         # Exclude sub-70% authenticity incidents when media was attached
         has_media = bool(inc.get("media_urls")) or inc.get("media_count", 0) > 0
@@ -218,12 +219,12 @@ async def list_incidents(
             except (ValueError, TypeError):
                 continue
 
-        verif = []
-        try:
-            verif_cursor = db.verifications.find({"incident_id": inc["id"]})
-            verif = await verif_cursor.to_list(length=500)
-        except Exception:
-            pass
+        candidates.append(inc)
+
+    verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in candidates])
+    result = []
+    for inc in candidates:
+        verif = verifs_map.get(str(inc.get("id", "")), [])
         inc["confidence"] = _evaluate_incident_confidence(inc, verif)
         result.append(IncidentOut.from_mongo_doc(inc, verif))
 
@@ -282,7 +283,8 @@ async def create_incident(
     ai_assessment = "No media attached"
     media_authenticity = None
     if payload.media_urls:
-        media_score, ai_assessment, media_authenticity = evaluate_media_alignment(
+        media_score, ai_assessment, media_authenticity = await run_in_threadpool(
+            evaluate_media_alignment,
             payload.description,
             payload.media_urls,
             return_details=True,
@@ -670,7 +672,7 @@ async def get_stats(
         from ..seed import SEED_INCIDENTS
         raw_active = [dict(s) for s in SEED_INCIDENTS]
 
-    active_incidents = []
+    geo_filtered = []
     for inc in raw_active:
         if has_geo_filter:
             inc_lat = inc.get("lat")
@@ -682,15 +684,17 @@ async def get_stats(
                     continue
             except (ValueError, TypeError):
                 continue
+        geo_filtered.append(inc)
 
-        verif = []
-        try:
-            verif_cursor = db.verifications.find({"incident_id": inc["id"]})
-            verif = await verif_cursor.to_list(length=500)
-        except Exception:
-            pass
+    verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in geo_filtered])
+    active_incidents = []
+    verified = 0
+    for inc in geo_filtered:
+        verif = verifs_map.get(str(inc.get("id", "")), [])
         inc["confidence"] = _evaluate_incident_confidence(inc, verif)
         active_incidents.append(inc)
+        if any(v.get("verdict") == "confirm" for v in verif):
+            verified += 1
 
     high_conf = [i for i in active_incidents if i.get("confidence", 50) >= 80]
 
@@ -703,18 +707,6 @@ async def get_stats(
         })
     except Exception:
         today_reports = len(active_incidents)
-
-    verified = 0
-    for inc in active_incidents:
-        try:
-            verif_count = await db.verifications.count_documents({
-                "incident_id": inc["id"],
-                "verdict": "confirm",
-            })
-            if verif_count >= 1:
-                verified += 1
-        except Exception:
-            pass
 
     return StatsOut(
         totalActive=len(active_incidents),
@@ -777,7 +769,7 @@ async def get_nearby_incidents(
         from ..seed import SEED_INCIDENTS
         incidents = [dict(s) for s in SEED_INCIDENTS]
 
-    result = []
+    nearby_candidates = []
     for inc in incidents:
         has_media = bool(inc.get("media_urls")) or inc.get("media_count", 0) > 0
         if has_media:
@@ -796,14 +788,14 @@ async def get_nearby_incidents(
             continue
 
         if dist <= radius:
-            verif = []
-            try:
-                verif_cursor = db.verifications.find({"incident_id": inc["id"]})
-                verif = await verif_cursor.to_list(length=500)
-            except Exception:
-                pass
-            inc["confidence"] = _evaluate_incident_confidence(inc, verif)
-            result.append(IncidentOut.from_mongo_doc(inc, verif))
+            nearby_candidates.append(inc)
+
+    verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in nearby_candidates])
+    result = []
+    for inc in nearby_candidates:
+        verif = verifs_map.get(str(inc.get("id", "")), [])
+        inc["confidence"] = _evaluate_incident_confidence(inc, verif)
+        result.append(IncidentOut.from_mongo_doc(inc, verif))
 
     return sorted(result, key=lambda x: x.confidence, reverse=True)
 
@@ -817,10 +809,10 @@ async def get_notifications(db = Depends(get_db)):
     active_cursor = db.incidents.find({"is_active": {"$in": [1, True]}})
     incidents = await active_cursor.to_list(length=200)
 
+    verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in incidents])
     result = []
     for inc in incidents:
-        verif_cursor = db.verifications.find({"incident_id": inc["id"]})
-        verif = await verif_cursor.to_list(length=500)
+        verif = verifs_map.get(str(inc.get("id", "")), [])
         conf = _evaluate_incident_confidence(inc, verif)
         if conf >= 70:
             inc["confidence"] = conf
@@ -881,10 +873,10 @@ async def get_my_incidents(
     incidents_cursor = db.incidents.find({"$or": or_conditions}).sort("reported_at_full", -1)
     incidents = await incidents_cursor.to_list(length=300)
 
+    verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in incidents])
     result = []
     for inc in incidents:
-        verif_cursor = db.verifications.find({"incident_id": inc["id"]})
-        verif = await verif_cursor.to_list(length=500)
+        verif = verifs_map.get(str(inc.get("id", "")), [])
         inc["confidence"] = _evaluate_incident_confidence(inc, verif)
         result.append(IncidentOut.from_mongo_doc(inc, verif))
 
@@ -953,10 +945,10 @@ async def get_authority_incidents(
     cursor = db.incidents.find(query).sort("reported_at_full", -1).limit(500)
     incidents = await cursor.to_list(length=500)
 
+    verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in incidents])
     result = []
     for inc in incidents:
-        verif_cursor = db.verifications.find({"incident_id": inc["id"]})
-        verif = await verif_cursor.to_list(length=500)
+        verif = verifs_map.get(str(inc.get("id", "")), [])
         inc["confidence"] = _evaluate_incident_confidence(inc, verif)
         result.append(IncidentOut.from_mongo_doc(inc, verif))
 
@@ -1352,8 +1344,11 @@ async def get_incident(incident_id: str, db = Depends(get_db)):
     # If media was attached and not yet scored (or pending/unconfigured), evaluate on-demand
     media_score = inc.get("media_score")
     if media_score is None and inc.get("media_urls"):
-        m_score, a_assess, m_auth = evaluate_media_alignment(
-            inc.get("description", ""), inc.get("media_urls"), return_details=True
+        m_score, a_assess, m_auth = await run_in_threadpool(
+            evaluate_media_alignment,
+            inc.get("description", ""),
+            inc.get("media_urls"),
+            return_details=True,
         )
         if m_score is not None:
             media_score = m_score

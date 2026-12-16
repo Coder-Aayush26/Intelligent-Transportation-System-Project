@@ -17,7 +17,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from PIL import Image, ImageFilter, ImageOps, ImageStat
-import requests
+import httpx
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -341,22 +341,22 @@ def evaluate_media_alignment(
             return (0.0, "Media payload could not be decoded.", err_dict) if return_details else (0.0, "Media payload could not be decoded.")
     else:
         resp = None
-        for attempt in range(2):
-            try:
-                resp = requests.get(
-                    target_fetch_url,
-                    timeout=10,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ITS-Incident-Verifier/1.0"},
-                )
-                if resp.status_code == 200 and resp.content:
-                    raw_bytes = resp.content
-                    mime_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-                    is_video = _is_video_reference(target_fetch_url, mime_type)
-                    if not is_video and not mime_type.startswith("image/"):
-                        mime_type = "image/jpeg"
-                    break
-            except Exception as fetch_err:
-                logger.warning("Attempt %d error fetching media %s: %s", attempt + 1, target_fetch_url, fetch_err)
+        with httpx.Client(timeout=10.0, follow_redirects=True) as http_client:
+            for attempt in range(2):
+                try:
+                    resp = http_client.get(
+                        target_fetch_url,
+                        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ITS-Incident-Verifier/1.0"},
+                    )
+                    if resp.status_code == 200 and resp.content:
+                        raw_bytes = resp.content
+                        mime_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+                        is_video = _is_video_reference(target_fetch_url, mime_type)
+                        if not is_video and not mime_type.startswith("image/"):
+                            mime_type = "image/jpeg"
+                        break
+                except Exception as fetch_err:
+                    logger.warning("Attempt %d error fetching media %s: %s", attempt + 1, target_fetch_url, fetch_err)
 
         if not raw_bytes:
             is_valid_remote = any(image_url.startswith(p) for p in ["http://", "https://"])
@@ -455,33 +455,34 @@ Respond strictly in valid JSON with these exact keys:
 
     # 4. Call candidate Gemini Vision models
     if api_key:
-        for model_name in CANDIDATE_VISION_MODELS:
-            api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-            try:
-                r = requests.post(api_url, json=payload, timeout=20)
-                if r.status_code == 200:
-                    result = r.json()
-                    raw_text = result["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    data = json.loads(raw_text)
-                    score = float(data.get("authenticity_score", data.get("score", 0.0)))
-                    score = max(0.0, min(1.0, score))
-                    assessment = data.get("assessment", "Visual verification complete.")
-                    details = {
-                        "score": score,
-                        "assessment": assessment,
-                        "detected_scene": data.get("detected_scene", "Roadway scene"),
-                        "evidence_quality": data.get("evidence_quality", "moderate"),
-                        "description_consistency": data.get("description_consistency", "verified_match"),
-                        "is_real_world_scene": bool(data.get("is_real_world_scene", True)),
-                        "is_traffic_road_context": bool(data.get("is_traffic_road_context", True)),
-                        "reasoning": data.get("reasoning", assessment),
-                    }
-                    return (score, assessment, details) if return_details else (score, assessment)
-                else:
-                    logger.warning("Gemini vision model %s returned status %s: %s", model_name, r.status_code, r.text[:120])
-            except Exception as e:
-                logger.warning("Error calling Gemini model %s: %s", model_name, e)
-                continue
+        with httpx.Client(timeout=20.0) as http_client:
+            for model_name in CANDIDATE_VISION_MODELS:
+                api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+                try:
+                    r = http_client.post(api_url, json=payload)
+                    if r.status_code == 200:
+                        result = r.json()
+                        raw_text = result["candidates"][0]["content"]["parts"][0]["text"].strip()
+                        data = json.loads(raw_text)
+                        score = float(data.get("authenticity_score", data.get("score", 0.0)))
+                        score = max(0.0, min(1.0, score))
+                        assessment = data.get("assessment", "Visual verification complete.")
+                        details = {
+                            "score": score,
+                            "assessment": assessment,
+                            "detected_scene": data.get("detected_scene", "Roadway scene"),
+                            "evidence_quality": data.get("evidence_quality", "moderate"),
+                            "description_consistency": data.get("description_consistency", "verified_match"),
+                            "is_real_world_scene": bool(data.get("is_real_world_scene", True)),
+                            "is_traffic_road_context": bool(data.get("is_traffic_road_context", True)),
+                            "reasoning": data.get("reasoning", assessment),
+                        }
+                        return (score, assessment, details) if return_details else (score, assessment)
+                    else:
+                        logger.warning("Gemini vision model %s returned status %s: %s", model_name, r.status_code, r.text[:120])
+                except Exception as e:
+                    logger.warning("Error calling Gemini model %s: %s", model_name, e)
+                    continue
 
     # 5. Local Fallback with Pillow analysis, category, and description keyword cross-referencing
     fb = _heuristic_media_alignment(description, raw_bytes, mime_type, category=category)

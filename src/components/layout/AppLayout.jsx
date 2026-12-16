@@ -5,7 +5,7 @@ import Topbar from './Topbar';
 import RealtimeToast from './RealtimeToast';
 import LocationPromptModal from '../common/LocationPromptModal';
 import EmergencyVerificationCard from '../incident/EmergencyVerificationCard';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAppLocation } from '../../context/useAppLocation';
 import {
   OFFLINE_QUEUE_EVENT,
   flushOfflineReports,

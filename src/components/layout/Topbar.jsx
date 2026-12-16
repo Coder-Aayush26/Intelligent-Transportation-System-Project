@@ -4,8 +4,8 @@ import {
   User, Settings, MapPin, LogOut, ChevronDown, 
   Search, Crosshair, X, Loader2, Bell, Home
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAuth } from '../../context/useAuth';
+import { useAppLocation } from '../../context/useAppLocation';
 import { geocodeSearch } from '../../api/location';
 import { searchLandmarks } from '../../services/favoritesStorage';
 import { fetchNotifications } from '../../api/incidents';
@@ -29,24 +29,19 @@ export default function Topbar({ title = 'Search city, area, or landmark…' }) 
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
 
   // Search state
-  const [query, setQuery] = useState('');
+  const [draftQuery, setDraftQuery] = useState('');
   const [isFocused, setIsFocused] = useState(false);
   const [suggestions, setSuggestions] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(-1);
   const [searchError, setSearchError] = useState('');
 
+  const query = isFocused ? draftQuery : (selectedLocation?.label || '');
+
   const userDropdownRef = useRef(null);
   const searchContainerRef = useRef(null);
   const abortControllerRef = useRef(null);
   const debounceTimerRef = useRef(null);
-
-  // Synchronize input value with active selected location when user is not actively typing
-  useEffect(() => {
-    if (!isFocused) {
-      setQuery(selectedLocation?.label || '');
-    }
-  }, [selectedLocation?.label, isFocused]);
 
   useEffect(() => {
     fetchNotifications()
@@ -77,6 +72,9 @@ export default function Topbar({ title = 'Search city, area, or landmark…' }) 
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
+
+  const devLat = deviceLocation?.lat;
+  const devLng = deviceLocation?.lng;
 
   // Debounced search query
   const performSearch = useCallback((searchTerm) => {
@@ -115,8 +113,8 @@ export default function Topbar({ title = 'Search city, area, or landmark…' }) 
       try {
         const results = await geocodeSearch(clean, {
           signal: abortControllerRef.current.signal,
-          lat: deviceLocation?.lat,
-          lng: deviceLocation?.lng,
+          lat: devLat,
+          lng: devLng,
         });
         // Combine real geocoder results with surveyed matches and deduplicate
         const combined = [...results, ...localMatches];
@@ -143,11 +141,11 @@ export default function Topbar({ title = 'Search city, area, or landmark…' }) 
         setIsSearching(false);
       }
     }, 350);
-  }, []);
+  }, [devLat, devLng]);
 
   const handleInputChange = (e) => {
     const val = e.target.value;
-    setQuery(val);
+    setDraftQuery(val);
     performSearch(val);
   };
 
@@ -162,7 +160,7 @@ export default function Topbar({ title = 'Search city, area, or landmark…' }) 
       label: shortLabel,
     });
 
-    setQuery(shortLabel);
+    setDraftQuery(shortLabel);
     setSuggestions([]);
     setIsFocused(false);
     setSearchError('');
@@ -221,7 +219,8 @@ export default function Topbar({ title = 'Search city, area, or landmark…' }) 
   };
 
   const handleClear = () => {
-    setQuery('');
+    setDraftQuery('');
+    setIsFocused(true);
     setSuggestions([]);
     setSearchError('');
     setIsSearching(false);
@@ -258,9 +257,11 @@ export default function Topbar({ title = 'Search city, area, or landmark…' }) 
             value={query}
             onChange={handleInputChange}
             onFocus={() => {
+              const initial = selectedLocation?.label || '';
+              setDraftQuery(initial);
               setIsFocused(true);
-              if (query.trim().length >= 2 && suggestions.length === 0) {
-                performSearch(query);
+              if (initial.trim().length >= 2 && suggestions.length === 0) {
+                performSearch(initial);
               }
             }}
             onKeyDown={handleKeyDown}

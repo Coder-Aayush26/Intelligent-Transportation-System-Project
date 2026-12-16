@@ -40,8 +40,9 @@ async def lifespan(application: FastAPI):
         from .seed import seed_db
         db = database.get_db()
         await seed_db(db)
+        await database.ensure_indexes(db)
     except Exception as e:
-        print(f"[Startup] Error seeding database: {e}")
+        print(f"[Startup] Error seeding/indexing database: {e}")
 
     try:
         db = database.get_db()

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Download, RefreshCw, AlertTriangle, TrendingUp, Clock, CheckCircle2 } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { fetchHotspotAnalytics, fetchSafetyTrends } from '../api/incidents';
-import { useRealtime } from '../context/RealtimeContext';
+import { useRealtime } from '../context/useRealtime';
 import HeatmapMap from '../components/analytics/HeatmapMap';
 import './AnalyticsPage.css';
 
@@ -14,12 +14,10 @@ export default function AnalyticsPage() {
     total_analyzed: 0,
   });
   const [trends, setTrends] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [focusedLocation, setFocusedLocation] = useState(null);
   const { subscribe } = useRealtime();
 
   const loadAnalytics = useCallback(async () => {
-    setLoading(true);
     try {
       const [hData, tData] = await Promise.all([
         fetchHotspotAnalytics(days),
@@ -29,13 +27,17 @@ export default function AnalyticsPage() {
       setTrends(tData || null);
     } catch (err) {
       console.error('Failed to load GIS analytics:', err);
-    } finally {
-      setLoading(false);
     }
   }, [days]);
 
   useEffect(() => {
-    loadAnalytics();
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadAnalytics();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadAnalytics]);
 
   // Refresh heatmap live when new incidents are reported or resolved

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.concurrency import run_in_threadpool
 
 from ..auth import get_current_user_optional
 from ..database import get_db
@@ -155,7 +156,7 @@ async def send_test_push(
             "endpoint": sub["endpoint"],
             "keys": sub.get("keys", {}),
         }
-        res = send_web_push(sub_info, payload)
+        res = await run_in_threadpool(send_web_push, sub_info, payload)
         results.append({
             "endpoint": sub["endpoint"],
             "result": res,

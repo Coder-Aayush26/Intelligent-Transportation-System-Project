@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   PlusCircle, RefreshCw, AlertCircle, CheckCircle2, Clock, 
@@ -28,7 +28,7 @@ export default function MyReportsPage() {
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All'); // 'All', 'Verified', 'Pending'
 
-  async function loadReports(isRefresh = false) {
+  const loadReports = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
       setRefreshing(true);
     } else {
@@ -46,11 +46,17 @@ export default function MyReportsPage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    loadReports();
-  }, []);
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadReports();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadReports]);
 
   // Filtered reports
   const filteredReports = useMemo(() => {

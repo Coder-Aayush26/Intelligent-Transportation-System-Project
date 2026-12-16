@@ -1,23 +1,22 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { 
-  MapPin, Navigation, Shield, AlertTriangle, CheckCircle2, 
+  MapPin, Navigation, AlertTriangle, CheckCircle2, 
   Search, X, ArrowRight, RotateCcw 
 } from 'lucide-react';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAppLocation } from '../../context/useAppLocation';
 import { geocodeSearch } from '../../api/location';
 import Button from './Button';
 import './LocationPromptModal.css';
 
-export default function LocationPromptModal({ isOpen, onClose }) {
+function LocationPromptModalContent({ onClose }) {
   const { 
     requestDeviceLocation, 
     selectLocation, 
-    deviceLocation,
     permissionState 
   } = useAppLocation();
 
   // Dialog step: 'prompt' | 'locating' | 'success' | 'denied'
-  const [step, setStep] = useState('prompt');
+  const [step, setStep] = useState(() => (permissionState === 'denied' ? 'denied' : 'prompt'));
   const [errorMessage, setErrorMessage] = useState('');
   const [acquiredDetails, setAcquiredDetails] = useState(null);
 
@@ -25,30 +24,25 @@ export default function LocationPromptModal({ isOpen, onClose }) {
   const [manualQuery, setManualQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
-  const [showManualSearch, setShowManualSearch] = useState(false);
+  const [showManualSearch, setShowManualSearch] = useState(() => permissionState === 'denied');
 
   const searchAbortRef = useRef(null);
   const searchTimeoutRef = useRef(null);
 
-  // Reset modal state whenever opened
-  useEffect(() => {
-    if (isOpen) {
-      if (permissionState === 'denied') {
-        setStep('denied');
-        setShowManualSearch(true);
-      } else {
-        setStep('prompt');
-        setShowManualSearch(false);
-      }
-      setErrorMessage('');
-      setManualQuery('');
+  const handleDismiss = useCallback(() => {
+    onClose?.(true);
+  }, [onClose]);
+
+  const handleManualQueryChange = (val) => {
+    setManualQuery(val);
+    if (val.trim().length < 2) {
       setSearchResults([]);
+      setIsSearching(false);
     }
-  }, [isOpen, permissionState]);
+  };
 
   // Handle escape key
   useEffect(() => {
-    if (!isOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && step !== 'locating') {
         handleDismiss();
@@ -56,14 +50,12 @@ export default function LocationPromptModal({ isOpen, onClose }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, step]);
+  }, [step, handleDismiss]);
 
   // Debounced manual search
   useEffect(() => {
     const q = manualQuery.trim();
     if (q.length < 2) {
-      setSearchResults([]);
-      setIsSearching(false);
       return;
     }
 
@@ -141,12 +133,6 @@ export default function LocationPromptModal({ isOpen, onClose }) {
     }, 1200);
   };
 
-  const handleDismiss = () => {
-    onClose?.(true);
-  };
-
-  if (!isOpen) return null;
-
   return (
     <div className="loc-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="loc-modal-title">
       <div className="loc-modal-card">
@@ -223,7 +209,7 @@ export default function LocationPromptModal({ isOpen, onClose }) {
                     type="text"
                     placeholder="Search city, area or street..."
                     value={manualQuery}
-                    onChange={(e) => setManualQuery(e.target.value)}
+                    onChange={(e) => handleManualQueryChange(e.target.value)}
                     autoFocus
                   />
                   {isSearching && <span className="search-spinner">↻</span>}
@@ -347,7 +333,7 @@ export default function LocationPromptModal({ isOpen, onClose }) {
                   type="text"
                   placeholder="e.g. Indore, Vijay Nagar, Bhopal, Vadodara..."
                   value={manualQuery}
-                  onChange={(e) => setManualQuery(e.target.value)}
+                  onChange={(e) => handleManualQueryChange(e.target.value)}
                   autoFocus
                 />
                 {isSearching && <span className="search-spinner">↻</span>}
@@ -388,4 +374,9 @@ export default function LocationPromptModal({ isOpen, onClose }) {
       </div>
     </div>
   );
+}
+
+export default function LocationPromptModal({ isOpen, onClose }) {
+  if (!isOpen) return null;
+  return <LocationPromptModalContent onClose={onClose} />;
 }

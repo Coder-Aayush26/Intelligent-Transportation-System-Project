@@ -1,10 +1,10 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { 
   ThumbsUp, ThumbsDown, CheckCircle2, ShieldCheck, 
   AlertCircle, MapPin, Lock, Navigation
 } from 'lucide-react';
 import { verifyIncident } from '../../api/incidents';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAppLocation } from '../../context/useAppLocation';
 import './VerificationSummary.css';
 
 /** Great circle distance between two points in metres (Haversine formula). */
@@ -29,7 +29,7 @@ const PROXIMITY_LIMIT_METERS = 1000; // Proposal §5: Maximum 1000m voting radiu
 export default function VerificationSummary({ incident, onIncidentUpdate }) {
   const { deviceLocation, selectedLocation, requestDeviceLocation, isLocating } = useAppLocation();
 
-  const [userVote, setUserVote] = useState(null);
+  const [castVotes, setCastVotes] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
@@ -38,16 +38,16 @@ export default function VerificationSummary({ incident, onIncidentUpdate }) {
   const isResolved = incident?.status === 'Resolved';
   const isExpired = incident?.status === 'expired' || (incident?.isActive === false && !isResolved);
 
-  useEffect(() => {
-    if (incident?.id) {
-      try {
-        const saved = localStorage.getItem(`its_vote_${incident.id}`);
-        if (saved) setUserVote(saved);
-      } catch {
-        // ignore storage errors
-      }
+  const incidentId = incident?.id;
+  const userVote = useMemo(() => {
+    if (incidentId && castVotes[incidentId]) return castVotes[incidentId];
+    if (!incidentId) return null;
+    try {
+      return localStorage.getItem(`its_vote_${incidentId}`) || null;
+    } catch {
+      return null;
     }
-  }, [incident?.id]);
+  }, [incidentId, castVotes]);
 
   // Coordinates
   const incLat = incident.coords?.lat ?? incident.lat;
@@ -107,7 +107,7 @@ export default function VerificationSummary({ incident, onIncidentUpdate }) {
 
     try {
       const res = await verifyIncident(incident.id, verdict, userCoords);
-      setUserVote(verdict);
+      setCastVotes((prev) => (incident?.id ? { ...prev, [incident.id]: verdict } : prev));
       try {
         localStorage.setItem(`its_vote_${incident.id}`, verdict);
       } catch {

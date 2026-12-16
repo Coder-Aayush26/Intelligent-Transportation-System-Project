@@ -14,9 +14,9 @@ import {
   CheckCircle2,
   Loader2
 } from 'lucide-react';
-import { useAppLocation } from '../../context/LocationContext';
-import { useAuth } from '../../context/AuthContext';
-import { useRealtime } from '../../context/RealtimeContext';
+import { useAppLocation } from '../../context/useAppLocation';
+import { useAuth } from '../../context/useAuth';
+import { useRealtime } from '../../context/useRealtime';
 import { verifyIncident } from '../../api/incidents';
 import { getNearbyEmergencyQueue, haversineMeters, formatDistance, isEmergencyIncident } from '../../services/emergencyRadar';
 import { isVideoMediaUrl } from '../../utils/media';
@@ -89,7 +89,7 @@ export default function EmergencyVerificationCard() {
   }, [userLat, userLng]);
 
   // Load emergency incidents within 1km
-  const checkRadar = useCallback(async (forced = false) => {
+  const checkRadar = useCallback(async () => {
     if (!isLoggedIn || isLocationPromptOpen || !voterCoords) return;
 
     try {

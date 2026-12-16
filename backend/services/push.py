@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List
 
 from cryptography.hazmat.primitives import serialization
+from fastapi.concurrency import run_in_threadpool
 from py_vapid import Vapid
 from pywebpush import webpush, WebPushException
 
@@ -266,8 +267,8 @@ async def dispatch_incident_push_notifications(
             "keys": sub.get("keys", {}),
         }
 
-        # Send Web Push
-        res = send_web_push(sub_info, payload)
+        # Send Web Push in worker threadpool so network I/O never blocks event loop
+        res = await run_in_threadpool(send_web_push, sub_info, payload)
         if res.get("success"):
             dispatched_count += 1
             try:

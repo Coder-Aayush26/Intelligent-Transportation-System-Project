@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from ..database import get_db
+from ..database import get_db, batch_fetch_verifications, batch_fetch_incidents_by_ids
 from ..auth import get_current_user
 from ..schemas import UserOut, UserProfileUpdate, UserSettingsUpdate, UserLocationUpdate, IncidentOut, _relative_time
 from ..services.confidence import compute_total_confidence
@@ -71,11 +71,12 @@ async def _build_user_out(user: dict, db) -> UserOut:
         verifs_cursor = db.verifications.find(verif_filter).sort("created_at", -1).limit(5)
         recent_verifs = await verifs_cursor.to_list(length=5)
 
+        report_verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in recent_reports])
+        verif_inc_map = await batch_fetch_incidents_by_ids(db, [v.get("incident_id") for v in recent_verifs])
+
         for inc in recent_reports:
-            verif_count = await db.verifications.count_documents({
-                "incident_id": inc["id"],
-                "verdict": "confirm",
-            })
+            inc_verifs = report_verifs_map.get(str(inc.get("id", "")), [])
+            verif_count = sum(1 for v in inc_verifs if v.get("verdict") == "confirm")
             status_label = "Verified" if verif_count >= 2 else "Pending"
             tone = "verified" if status_label == "Verified" else "pending"
             activity.append({
@@ -89,7 +90,7 @@ async def _build_user_out(user: dict, db) -> UserOut:
 
         for v in recent_verifs:
             verdict_str = "Confirmed" if v.get("verdict") == "confirm" else "Contradicted"
-            inc_doc = await db.incidents.find_one({"id": v.get("incident_id")})
+            inc_doc = verif_inc_map.get(str(v.get("incident_id", "")))
             cat = inc_doc.get("category") if inc_doc else "Incident"
             loc = inc_doc.get("location") if inc_doc else "Road"
             activity.append({
@@ -388,10 +389,10 @@ async def get_my_reports(
     incidents_cursor = db.incidents.find({"$or": report_or}).sort("reported_at_full", -1)
     incidents = await incidents_cursor.to_list(length=300)
 
+    verifs_map = await batch_fetch_verifications(db, [i.get("id") for i in incidents])
     result = []
     for inc in incidents:
-        verif_cursor = db.verifications.find({"incident_id": inc["id"]})
-        verif = await verif_cursor.to_list(length=500)
+        verif = verifs_map.get(str(inc.get("id", "")), [])
         inc["confidence"] = compute_total_confidence(
             description=inc.get("description", ""),
             media_urls=inc.get("media_urls"),

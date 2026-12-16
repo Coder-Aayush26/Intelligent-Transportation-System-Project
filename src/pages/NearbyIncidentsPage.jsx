@@ -4,7 +4,7 @@ import { MapContainer, TileLayer, Marker, Popup, Circle, useMap } from 'react-le
 import L from 'leaflet';
 import { fetchNearbyIncidents, verifyIncident } from '../api/incidents';
 import { CATEGORY_STYLES } from '../data/mockData';
-import { useAppLocation } from '../context/LocationContext';
+import { useAppLocation } from '../context/useAppLocation';
 import './NearbyIncidentsPage.css';
 
 // Fix Leaflet default icon paths
@@ -119,7 +119,13 @@ export default function NearbyIncidentsPage() {
 
   // Fetch incidents whenever active coordinates change
   useEffect(() => {
-    loadIncidents(activeLat, activeLng);
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadIncidents(activeLat, activeLng);
+    });
+    return () => {
+      active = false;
+    };
   }, [loadIncidents, activeLat, activeLng]);
 
   const handleRefreshLocation = () => {

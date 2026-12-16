@@ -17,8 +17,8 @@ import {
   checkRouteIncidents 
 } from '../services/favoritesStorage';
 import { fetchIncidents } from '../api/incidents';
-import { useRealtime } from '../context/RealtimeContext';
-import { useAppLocation } from '../context/LocationContext';
+import { useRealtime } from '../context/useRealtime';
+import { useAppLocation } from '../context/useAppLocation';
 import AddFavoriteModal from '../components/common/AddFavoriteModal';
 import ConfirmModal from '../components/common/ConfirmModal';
 import './FavoritesPage.css';
@@ -67,10 +67,14 @@ export default function FavoritesPage() {
   }, []);
 
   useEffect(() => {
-    loadActiveIncidents();
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadActiveIncidents();
+    });
     const unsub1 = subscribe('incident_created', loadActiveIncidents);
     const unsub2 = subscribe('incident_resolved', loadActiveIncidents);
     return () => {
+      active = false;
       unsub1();
       unsub2();
     };

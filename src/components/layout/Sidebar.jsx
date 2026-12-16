@@ -5,9 +5,9 @@ import {
   User, Settings, LogOut, Menu, Home, Plus, Navigation, 
   Car, Bike, Briefcase, ChevronRight, X, Edit3
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
-import { useRealtime } from '../../context/RealtimeContext';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAuth } from '../../context/useAuth';
+import { useRealtime } from '../../context/useRealtime';
+import { useAppLocation } from '../../context/useAppLocation';
 import { fetchNotifications } from '../../api/incidents';
 import { 
   getFavoriteRoutes, 

@@ -1,10 +1,9 @@
 """Location router — geocoding and reverse-geocoding via OpenStreetMap Nominatim with server caching."""
-import json
 import math
 import time
 import urllib.parse
-import urllib.request
 from typing import List, Optional
+import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
@@ -140,15 +139,16 @@ class ReverseResult(BaseModel):
     country: str = ""
 
 
-def _query_nominatim(url: str) -> dict | list:
-    req = urllib.request.Request(url, headers=NOMINATIM_HEADERS)
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+async def _query_nominatim(url: str) -> dict | list:
+    async with httpx.AsyncClient(timeout=8.0, headers=NOMINATIM_HEADERS) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+        return resp.json()
 
 
 @router.get("/search", response_model=List[GeocodeResult])
 @router.get("/search/", response_model=List[GeocodeResult])
-def search_location(
+async def search_location(
     q: str = Query(..., min_length=2, description="Place or city name to geocode"),
     lat: Optional[float] = Query(None, ge=-90.0, le=90.0, description="User latitude for proximity biasing"),
     lng: Optional[float] = Query(None, ge=-180.0, le=180.0, description="User longitude for proximity biasing"),
@@ -178,7 +178,7 @@ def search_location(
 
     raw_results = []
     try:
-        raw_results = _query_nominatim(url)
+        raw_results = await _query_nominatim(url)
     except Exception:
         raw_results = []
 
@@ -237,7 +237,7 @@ def search_location(
 
 @router.get("/reverse", response_model=ReverseResult)
 @router.get("/reverse/", response_model=ReverseResult)
-def reverse_geocode(
+async def reverse_geocode(
     lat: float = Query(..., ge=-90.0, le=90.0, description="Latitude"),
     lng: float = Query(..., ge=-180.0, le=180.0, description="Longitude"),
 ):
@@ -255,7 +255,7 @@ def reverse_geocode(
     url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat_rounded}&lon={lng_rounded}&addressdetails=1"
 
     try:
-        raw = _query_nominatim(url)
+        raw = await _query_nominatim(url)
     except Exception as e:
         # Fallback for known regional test coordinates when Nominatim is rate-limited or unreachable
         if abs(lat_rounded - 22.3008) < 0.2 and abs(lng_rounded - 73.2043) < 0.2:

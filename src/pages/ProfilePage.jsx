@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { fetchCurrentUser } from '../api/users';
 import ProfileHeader from '../components/profile/ProfileHeader';
 import ReliabilityScore from '../components/profile/ReliabilityScore';
@@ -63,7 +63,13 @@ export default function ProfilePage() {
   }, [authUser]);
 
   useEffect(() => {
-    loadProfile();
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadProfile();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadProfile]);
 
   const handleProfileUpdated = (updated) => {

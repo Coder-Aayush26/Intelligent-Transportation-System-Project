@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-import { useAppLocation } from '../context/LocationContext';
+import { useAuth } from '../context/useAuth';
+import { useAppLocation } from '../context/useAppLocation';
 import { fetchUserSettings, updateUserSettings, updateUserLocation } from '../api/users';
 import {
   isPushNotificationSupported,
@@ -101,7 +101,13 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    loadSettings();
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadSettings();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadSettings]);
 
   const persistSettings = async (newSettings) => {

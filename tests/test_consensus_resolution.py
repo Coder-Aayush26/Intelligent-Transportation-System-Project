@@ -53,6 +53,10 @@ class InMemoryCollection:
                     if not or_match:
                         match = False
                         break
+                elif isinstance(v, dict):
+                    if "$in" in v and doc.get(k) not in v["$in"]:
+                        match = False
+                        break
                 elif doc.get(k) != v:
                     match = False
                     break
@@ -73,6 +77,10 @@ class InMemoryCollection:
                             or_match = True
                             break
                     if not or_match:
+                        match = False
+                        break
+                elif isinstance(v, dict):
+                    if "$in" in v and doc.get(k) not in v["$in"]:
                         match = False
                         break
                 elif doc.get(k) != v:

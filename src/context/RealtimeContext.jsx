@@ -1,10 +1,9 @@
-import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getRealtimeEndpoints } from '../api/client';
 import { registerServiceWorker } from '../services/pushNotification';
 import { evaluateMonitoredRoutes } from '../services/favoritesStorage';
-
-const RealtimeContext = createContext(null);
+import { RealtimeContext } from './useRealtime';
 
 // Audio synthesizer for subtle alert chime using Web Audio API (zero external assets needed)
 function playAlertChime() {
@@ -345,12 +344,4 @@ export function RealtimeProvider({ children }) {
       {children}
     </RealtimeContext.Provider>
   );
-}
-
-export function useRealtime() {
-  const ctx = useContext(RealtimeContext);
-  if (!ctx) {
-    throw new Error('useRealtime must be used within a RealtimeProvider');
-  }
-  return ctx;
 }

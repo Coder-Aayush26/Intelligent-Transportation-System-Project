@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { useAppLocation } from '../context/LocationContext';
+import { useAppLocation } from '../context/useAppLocation';
 import ReportForm from '../components/report/ReportForm';
 import LocationPreview from '../components/report/LocationPreview';
 import './ReportIncidentPage.css';

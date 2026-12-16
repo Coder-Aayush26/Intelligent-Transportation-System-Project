@@ -6,7 +6,7 @@ import {
   Plus, Minus, Eye, EyeOff, Filter, RotateCcw, X, Check, Route, Maximize2, Edit3, LocateFixed
 } from 'lucide-react';
 import { mapLegend, CATEGORY_STYLES } from '../../data/mockData';
-import { useAppLocation } from '../../context/LocationContext';
+import { useAppLocation } from '../../context/useAppLocation';
 import { verifyIncident } from '../../api/incidents';
 import { getFavoriteRoutes, getRoutePolyline, subscribeFavorites, checkRouteIncidents } from '../../services/favoritesStorage';
 import AddFavoriteModal from '../common/AddFavoriteModal';

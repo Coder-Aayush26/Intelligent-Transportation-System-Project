@@ -2,8 +2,8 @@ import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchIncidents, fetchStats } from '../api/incidents';
 import { evaluateMonitoredRoutes, subscribeFavorites } from '../services/favoritesStorage';
-import { useAppLocation } from '../context/LocationContext';
-import { useRealtime } from '../context/RealtimeContext';
+import { useAppLocation } from '../context/useAppLocation';
+import { useRealtime } from '../context/useRealtime';
 import { mapLegend, incidents as mockIncidents } from '../data/mockData';
 import LiveMap from '../components/dashboard/LiveMap';
 import StatsRow from '../components/dashboard/StatsRow';
@@ -111,7 +111,13 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) loadData();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadData]);
 
   // Live streaming subscription: stream incidents into the dashboard in real-time
