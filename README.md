@@ -1,118 +1,197 @@
-# ITS — Intelligent Transportation Systems (Frontend Prototype)
+# ITS — Intelligent Transportation Systems
 
-Crowdsourced real-time transportation information and incident-management
-system, based on the project proposal (crowdsourced reporting, multi-stage
-verification, GIS-based incident monitoring).
+**Community-powered road incident reporting and real-time traffic awareness.**
 
-This is the **frontend only** — a React (Vite) prototype with mock data,
-matching the staged UI mockup. No backend is wired up.
+ITS helps road users share what is happening around them, validate reports with
+local knowledge, and get timely information to make safer travel decisions. It
+also gives traffic and emergency operations teams a view of incident activity,
+hotspots, and safety trends.
 
-## Stack
+## What ITS offers
 
-- React 19 + Vite
-- React Router (`react-router-dom`) for page/route navigation
-- Plain CSS with a shared token file (`src/styles/theme.css`) — no
-  CSS framework, no CSS-in-JS
+| Capability | How it helps |
+| --- | --- |
+| **Live incident map** | Explore active reports by location, category, severity, and confidence; open an incident for its details and status. |
+| **Evidence-based reporting** | Submit a road issue with its location, severity, description, and photo or video evidence. Nearby reports of the same type are surfaced to help reduce duplicates. |
+| **Community verification** | Confirm or dispute incidents. Community input and other report signals contribute to an incident confidence score. |
+| **Nearby emergency radar** | Bring nearby emergency reports to a signed-in user's attention so they can quickly review and verify what is happening. |
+| **Real-time alerts** | Receive in-app updates and browser notifications for new or resolved incidents. Web Push can extend alerts to supported browsers and devices. |
+| **Safety analytics** | Review incident heatmaps, hotspots, corridors, and trends; export corridor analysis as CSV. |
+| **Authority operations** | Provide a dedicated operations portal for authority users to review incidents and coordinate response. |
+| **Personal workspace** | Manage reports, profile, settings, and favorite locations from one account. |
 
-## Getting started
+## How it works
 
-```bash
-npm install
-npm run dev      # start local dev server
-npm run build    # production build to dist/
-npm run lint     # oxlint
-```
+1. **Report:** A road user submits an incident with a location and supporting
+   media.
+2. **Assess:** The service records the report and evaluates available evidence.
+   Configure `GEMINI_API_KEY` to enable AI-assisted media assessment.
+3. **Corroborate:** Other users can confirm or dispute the incident; confidence
+   is updated using report and verification signals.
+4. **Respond:** Users see updates in the app, while authority users can review
+   the incident through the operations experience.
+5. **Learn:** Analytics surface patterns in hotspots, corridors, and incident
+   trends.
 
-## Deploying the frontend to Vercel
+## Screens and routes
 
-This repository contains a Vite single-page application. In Vercel, set the
-project's **Root Directory** to `Intelligent-Transportation-System-Project`
-(the directory containing `package.json`), then use the default Vite build
-settings:
+| Route | Experience |
+| --- | --- |
+| `/` | Product landing page |
+| `/login`, `/register` | Account access |
+| `/authority` | Authority operations portal |
+| `/app/dashboard` | Dashboard and live incident map |
+| `/app/live-map` | Live map |
+| `/app/report` | Incident reporting |
+| `/app/incidents/:id` | Incident details and verification |
+| `/app/nearby` | Nearby incidents |
+| `/app/reports` | Your submitted reports |
+| `/app/analytics` | Hotspots and safety trends |
+| `/app/notifications` | Notifications |
+| `/app/favorites` | Favorite locations |
+| `/app/profile`, `/app/settings` | Profile and preferences |
 
+Routes under `/app` require a signed-in session. The API also provides
+authentication, incident, user, verification, location-search, and notification
+endpoints. Open `/docs` on a running backend for the full interactive API
+reference.
+
+## Built with
+
+- **Frontend:** React 19, React Router, Vite 8, Leaflet / React Leaflet
+- **API:** FastAPI and Uvicorn
+- **Data:** MongoDB via Motor (async MongoDB driver)
+- **Browser capabilities:** WebSocket/SSE live updates, service worker, Web Push
+
+The UI and API are organized as a single project. Vite proxies `/api` requests
+and WebSocket connections to the local FastAPI service during development.
+MongoDB is recommended for persistent data; if it is unavailable, the backend
+uses an in-memory mock database that is reset when the service restarts.
+
+## Run locally
+
+### Requirements
+
+- Node.js 20.19+ or 22.12+
+- Python 3.12
+- MongoDB for data that should persist between backend restarts
+
+Run the following from the project directory (the directory containing
+`package.json`).
+
+1. Install frontend packages:
+
+   ```bash
+   npm install
+   ```
+
+2. Create a Python environment and install backend packages:
+
+   ```powershell
+   py -3.12 -m venv .venv
+   .venv\Scripts\Activate.ps1
+   python -m pip install -r backend\requirements.txt
+   ```
+
+   On macOS or Linux, create the environment with
+   `python3.12 -m venv .venv`, activate it with
+   `source .venv/bin/activate`, then install the same requirements file.
+
+3. Optionally create `backend/.env` from the example. This is only needed when
+   changing the defaults:
+
+   ```powershell
+   Copy-Item backend\.env.example backend\.env
+   ```
+
+4. Start the API and frontend in separate terminals:
+
+   ```powershell
+   # Terminal 1
+   uvicorn backend.main:app --reload --port 8000
+
+   # Terminal 2
+   npm run dev
+   ```
+
+   The frontend is at <http://127.0.0.1:5173>, the API is at
+   <http://127.0.0.1:8000>, and interactive API docs are at
+   <http://127.0.0.1:8000/docs>. The backend seeds initial data on startup.
+   Alternatively, `npm run backend` starts the API with Uvicorn reload.
+
+## Configuration
+
+Backend settings are read from `backend/.env`. See
+[`backend/.env.example`](backend/.env.example).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MONGO_URI` | `mongodb://localhost:27017` | MongoDB connection string |
+| `MONGO_DB` | `its_db` | MongoDB database name |
+| `FRONTEND_URL` | `http://localhost:5173` | Additional allowed frontend origin for CORS |
+| `GEMINI_API_KEY` | — | Optional key for AI-assisted incident media assessment |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Generated if omitted | Web Push keys; set both in production to keep subscriptions valid across restarts |
+| `VAPID_CLAIM_EMAIL` | ITS support address | Contact included with Web Push requests |
+
+The frontend optionally accepts `VITE_API_URL` as the API origin, without an
+`/api` suffix. In development, it uses the Vite proxy. The included Vercel
+configuration rewrites `/api` requests to the deployed Render API.
+
+Use a persistent MongoDB service in production. Keep database credentials and
+API keys in the hosting provider's environment settings; the in-memory
+fallback is for development only.
+
+## Development commands
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start the Vite development server |
+| `npm run backend` | Start the FastAPI backend with reload |
+| `npm run build` | Build the frontend into `dist/` |
+| `npm run preview` | Preview the production frontend build |
+| `npm run lint` | Run Oxlint |
+
+## Deployment
+
+### Frontend on Vercel
+
+Set the project root to this directory (the one containing `package.json`):
+
+- Install command: `npm install`
 - Build command: `npm run build`
 - Output directory: `dist`
-- Install command: `npm install`
 
-The included `vercel.json` rewrites client-side routes such as
-`/app/dashboard` to `index.html`, so refreshing a nested route works in
-production.
+[`vercel.json`](vercel.json) rewrites API calls to the configured Render API
+and routes frontend paths to `index.html`. For a different backend, update the
+API rewrite target or set `VITE_API_URL`.
 
-The frontend can use the mock data while the API is unavailable, but it is
-configured to use your separately deployed FastAPI backend on Render when
-`VITE_API_URL` is set. In Vercel, add:
+### Backend
 
-```text
-VITE_API_URL=https://your-api.onrender.com
+Deploy the FastAPI service from this directory with:
+
+```bash
+uvicorn backend.main:app --host 0.0.0.0 --port $PORT
 ```
 
-Use the Render service URL without a trailing `/api`. The frontend appends
-`/api` to API requests. Configure the Render service's `FRONTEND_URL`
-environment variable with your Vercel URL, for example
-`https://your-app.vercel.app`, so CORS allows browser requests.
-
-Report submissions are sent to the Render backend. Dashboard, profile, and
-incident pages fall back to mock data if the API is temporarily unavailable.
-
-The repository pins Render to Python 3.12 in `runtime.txt` and
-`.python-version`. This is intentional: Python 3.12 has reliable prebuilt
-wheels for the backend dependencies. The Pydantic constraint also allows a
-current compatible release if Render is configured to use Python 3.14.
+Set `MONGO_URI`, `MONGO_DB`, and `FRONTEND_URL` in the hosting environment.
+`FRONTEND_URL` should be the deployed frontend origin. Configure the optional
+AI and Web Push variables if those capabilities are required.
 
 ## Project structure
 
-```
+```text
+backend/
+  main.py                 FastAPI app, lifecycle, CORS, and realtime endpoints
+  database.py             MongoDB connection configuration
+  routers/                Auth, incidents, users, location, verification, notifications
+  services/               Incident confidence and Web Push services
 src/
-├── main.jsx              Entry point — mounts <App/> inside BrowserRouter
-├── App.jsx                Route table
-├── styles/
-│   └── theme.css          Design tokens (colors, radius, fonts), resets
-├── data/
-│   └── mockData.js        Mock incidents, user, stats — swap for API calls later
-├── components/
-│   ├── common/             Cross-page primitives (Button, ConfidenceBar)
-│   ├── layout/              Sidebar, Topbar, AppLayout (shared shell for /app/*)
-│   ├── dashboard/          Live map, stats row, incident cards
-│   ├── report/               Report-incident form + location preview
-│   ├── incident/            Incident detail header, media, verification summary
-│   └── profile/              Profile header, reliability score, activity feed
-└── pages/
-    ├── LandingPage.jsx      Public marketing page ("/")
-    ├── DashboardPage.jsx    Live map dashboard ("/app/dashboard")
-    ├── ReportIncidentPage.jsx  Report form ("/app/report")
-    ├── IncidentDetailPage.jsx  Incident detail ("/app/incidents/:id")
-    ├── ProfilePage.jsx      User profile & reliability ("/app/profile")
-    └── PlaceholderPage.jsx  Stub for not-yet-built sidebar sections
+  App.jsx                 Frontend route table
+  api/                    API client and feature API modules
+  components/             Shared UI and feature components
+  context/                Auth, location, and realtime state
+  pages/                  Route-level screens
+  services/               Browser storage and push notification helpers
+  data/mockData.js        Frontend sample data and display constants
+public/sw.js              Service worker for browser notifications
 ```
-
-Each component pairs a `.jsx` file with a same-named `.css` file — styles
-are scoped by convention (component-specific class names), not CSS Modules,
-to keep things simple for a prototype. If this grows, switching to CSS
-Modules or Tailwind is a natural next step.
-
-## Routes
-
-| Path                     | Page                          |
-|---------------------------|-------------------------------|
-| `/`                        | Landing page                   |
-| `/app/dashboard`           | Live map + active incidents    |
-| `/app/report`               | Report a new incident          |
-| `/app/incidents/:id`        | Incident detail                |
-| `/app/profile`              | User profile & reliability     |
-| `/app/reports` etc.          | Placeholder stubs for the remaining sidebar items |
-
-## Data
-
-All content is centralized in `src/data/mockData.js` — incidents, the
-current user, dashboard stats, category-to-icon/color mapping. Swap the
-exported constants for real API calls (e.g. `fetch('/api/incidents')`)
-without touching any component markup.
-
-## Known gaps (frontend-only prototype)
-
-- No real map tiles — `LiveMap` and `LocationPreview` render a stylized
-  SVG map, not Google Maps/Leaflet. Swapping in a real map library means
-  replacing the `<svg>` block in those two components.
-- No auth, no persistence — the report form just alerts and redirects.
-- Backend pieces from the proposal (FastAPI, PostgreSQL/PostGIS, media
-  manipulation detection) are not implemented here.
