@@ -5,11 +5,41 @@
  * and serving cached data immediately while refreshing in the background.
  */
 
-const CLOUD_API_ORIGIN = 'https://intelligent-transportation-system-project.onrender.com';
+export const CLOUD_API_ORIGIN = 'https://intelligent-transportation-system-project.onrender.com';
 const API_ORIGIN = (import.meta.env.DEV || !import.meta.env.VITE_API_URL)
   ? ''
   : import.meta.env.VITE_API_URL.replace(/\/$/, '');
 const BASE = `${API_ORIGIN}/api`;
+
+/**
+ * Resolve WebSocket and SSE endpoints.
+ * In dev/localhost without VITE_API_URL, route through Vite's proxy;
+ * in production (e.g. Vercel), connect directly to the backend origin because HTTP rewrites do not upgrade WebSockets.
+ */
+export function getRealtimeEndpoints() {
+  const configuredOrigin = import.meta.env.VITE_API_URL
+    ? import.meta.env.VITE_API_URL.replace(/\/$/, '')
+    : '';
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  const useLocalProxy = (Boolean(import.meta.env.DEV) || isLocalHost) && !configuredOrigin;
+
+  if (useLocalProxy && typeof window !== 'undefined') {
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return {
+      wsUrl: `${wsProto}//${window.location.host}/api/ws/incidents`,
+      sseUrl: '/api/incidents/stream',
+    };
+  }
+
+  const httpOrigin = configuredOrigin || CLOUD_API_ORIGIN;
+  const wsOrigin = httpOrigin.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+  return {
+    wsUrl: `${wsOrigin}/api/ws/incidents`,
+    sseUrl: `${httpOrigin}/api/incidents/stream`,
+  };
+}
 
 // In-memory cache for GET requests with 20-second freshness TTL
 const cache = new Map();

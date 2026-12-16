@@ -93,7 +93,12 @@ def get_vapid_private_pem() -> str:
     return _vapid_private_pem or ""
 
 
-def format_incident_push_payload(incident: Dict[str, Any], distance_meters: Optional[float] = None) -> Dict[str, Any]:
+def format_incident_push_payload(
+    incident: Dict[str, Any],
+    distance_meters: Optional[float] = None,
+    subscriber_lat: Optional[float] = None,
+    subscriber_lng: Optional[float] = None,
+) -> Dict[str, Any]:
     """Format standardized JSON payload for Web Push notifications with lockscreen actions."""
     inc_id = incident.get("id", "inc-alert")
     category = incident.get("category", "Hazard")
@@ -105,19 +110,24 @@ def format_incident_push_payload(incident: Dict[str, Any], distance_meters: Opti
     title = f"🚨 {category} Alert{dist_str}"
     body = f"{severity} severity reported at {location}. Tap to verify road status or clear."
 
+    data_block: Dict[str, Any] = {
+        "incidentId": inc_id,
+        "category": category,
+        "location": location,
+        "severity": severity,
+        "url": f"/app/incidents/{inc_id}",
+    }
+    if subscriber_lat is not None and subscriber_lng is not None:
+        data_block["lat"] = float(subscriber_lat)
+        data_block["lng"] = float(subscriber_lng)
+
     return {
         "title": title,
         "body": body,
         "icon": "/vite.svg",
         "badge": "/vite.svg",
         "tag": f"incident-{inc_id}",
-        "data": {
-            "incidentId": inc_id,
-            "category": category,
-            "location": location,
-            "severity": severity,
-            "url": f"/app/incidents/{inc_id}",
-        },
+        "data": data_block,
         "actions": [
             {
                 "action": "confirm",
@@ -244,8 +254,13 @@ async def dispatch_incident_push_notifications(
             if last_pushed and last_pushed > cooldown_threshold:
                 continue
 
-        # Format payload with exact distance
-        payload = format_incident_push_payload(incident, distance_meters=dist_m)
+        # Format payload with exact distance and subscriber coordinates for lockscreen confirm
+        payload = format_incident_push_payload(
+            incident,
+            distance_meters=dist_m,
+            subscriber_lat=float(sub_lat),
+            subscriber_lng=float(sub_lng),
+        )
         sub_info = {
             "endpoint": sub["endpoint"],
             "keys": sub.get("keys", {}),

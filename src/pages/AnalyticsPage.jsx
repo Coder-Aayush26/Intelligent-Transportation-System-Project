@@ -23,7 +23,7 @@ export default function AnalyticsPage() {
     try {
       const [hData, tData] = await Promise.all([
         fetchHotspotAnalytics(days),
-        fetchSafetyTrends(),
+        fetchSafetyTrends(days),
       ]);
       setHotspotData(hData || { heatmap_points: [], corridors: [], clusters: [], total_analyzed: 0 });
       setTrends(tData || null);

@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { fetchMyReports } from '../api/incidents';
 import { CATEGORY_STYLES, INCIDENT_CATEGORIES } from '../data/mockData';
+import { isVideoMediaUrl } from '../utils/media';
 import './MyReportsPage.css';
 
 const SEVERITY_COLORS = {
@@ -311,16 +312,26 @@ export default function MyReportsPage() {
                 {Array.isArray(report.mediaUrls) && report.mediaUrls.length > 0 && (
                   <div className="report-media-strip">
                     {report.mediaUrls.map((url, idx) => (
-                      <img 
-                        key={idx} 
-                        src={url} 
-                        alt={`Attachment ${idx + 1}`} 
-                        className="report-thumb"
-                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                      />
+                      isVideoMediaUrl(url) ? (
+                        <video
+                          key={idx}
+                          src={url}
+                          muted
+                          playsInline
+                          className="report-thumb"
+                        />
+                      ) : (
+                        <img
+                          key={idx}
+                          src={url}
+                          alt={`Attachment ${idx + 1}`}
+                          className="report-thumb"
+                          onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                        />
+                      )
                     ))}
                     <span className="media-count-badge">
-                      📷 {report.mediaUrls.length} {report.mediaUrls.length === 1 ? 'photo' : 'photos'}
+                      📎 {report.mediaUrls.length} {report.mediaUrls.length === 1 ? 'file' : 'files'}
                     </span>
                   </div>
                 )}

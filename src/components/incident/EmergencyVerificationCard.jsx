@@ -19,6 +19,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useRealtime } from '../../context/RealtimeContext';
 import { verifyIncident } from '../../api/incidents';
 import { getNearbyEmergencyQueue, haversineMeters, formatDistance, isEmergencyIncident } from '../../services/emergencyRadar';
+import { isVideoMediaUrl } from '../../utils/media';
 import './EmergencyVerificationCard.css';
 
 // Synthesize pleasant emergency chime via Web Audio API
@@ -388,14 +389,24 @@ export default function EmergencyVerificationCard() {
               </button>
               {showPhoto && (
                 <div className="radar-photo-preview-box">
-                  <img
-                    src={mediaUrl}
-                    alt="Scene evidence"
-                    className="radar-evidence-img"
-                    onError={(e) => {
-                      e.target.style.display = 'none';
-                    }}
-                  />
+                  {isVideoMediaUrl(mediaUrl) ? (
+                    <video
+                      src={mediaUrl}
+                      controls
+                      playsInline
+                      muted
+                      className="radar-evidence-img"
+                    />
+                  ) : (
+                    <img
+                      src={mediaUrl}
+                      alt="Scene evidence"
+                      className="radar-evidence-img"
+                      onError={(e) => {
+                        e.target.style.display = 'none';
+                      }}
+                    />
+                  )}
                 </div>
               )}
             </div>

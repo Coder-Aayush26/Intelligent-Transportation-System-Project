@@ -103,7 +103,8 @@ export function fetchHotspotAnalytics(days = 30) {
 }
 
 /** Fetch city-wide road safety trend metrics and hourly distribution. */
-export function fetchSafetyTrends() {
-  return apiFetch('/incidents/analytics/trends', { noCache: true });
+export function fetchSafetyTrends(days = null) {
+  const qs = days != null ? `?days=${days}` : '';
+  return apiFetch(`/incidents/analytics/trends${qs}`, { noCache: true });
 }
 

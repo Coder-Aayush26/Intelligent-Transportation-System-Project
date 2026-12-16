@@ -184,6 +184,8 @@ def _heuristic_media_alignment(
     has_blockage_kw = any(w in desc_lower for w in ["block", "blockage", "blocked", "tree", "fallen", "barrier", "obstruction", "dump", "pole", "broken down"])
     has_closure_kw = any(w in desc_lower for w in ["closure", "closed", "diversion", "detour", "barricade", "sealed", "no entry"])
     has_construction_kw = any(w in desc_lower for w in ["construction", "roadwork", "work", "repair", "metro", "excavator", "digging", "cement", "tar", "cones"])
+    has_fire_kw = any(w in desc_lower for w in ["fire", "smoke", "flame", "flames", "burn", "burning", "blaze", "spark"])
+    has_event_kw = any(w in desc_lower for w in ["event", "crowd", "procession", "rally", "marathon", "gathering", "festival", "parade", "concert"])
 
     has_road_context = any(w in desc_lower for w in [
         "road", "street", "lane", "highway", "route", "way", "junction",
@@ -209,7 +211,7 @@ def _heuristic_media_alignment(
         score = 0.84
         assessment = "Visual evidence aligns with high vehicle density and roadway congestion."
         scene = "Roadway scene consistent with traffic congestion report"
-    elif cat_lower in ("road hazard", "hazard", "pothole") and (has_hazard_kw or (has_road_context and "rough" in desc_lower)):
+    elif cat_lower in ("road hazard", "hazard", "pothole", "pothole / road damage", "road damage") and (has_hazard_kw or (has_road_context and "rough" in desc_lower)):
         cat_match = True
         score = 0.84
         assessment = "Visual evidence indicates road obstacle and roadway obstruction matching hazard report."
@@ -229,7 +231,17 @@ def _heuristic_media_alignment(
         score = 0.85
         assessment = "Visual evidence confirms active roadwork and construction zone."
         scene = "Roadway scene consistent with construction report"
-    elif has_road_context or has_accident_kw or has_water_kw or has_jam_kw or has_hazard_kw or has_blockage_kw or has_closure_kw or has_construction_kw:
+    elif cat_lower == "fire" and (has_fire_kw or (has_road_context and "smoke" in desc_lower)):
+        cat_match = True
+        score = 0.86
+        assessment = "Visual evidence aligns with roadway fire or smoke hazard."
+        scene = "Roadway scene consistent with fire hazard report"
+    elif cat_lower == "local event" and (has_event_kw or has_road_context):
+        cat_match = True
+        score = 0.82
+        assessment = "Visual evidence aligns with crowd or local event affecting traffic flow."
+        scene = "Roadway scene consistent with local event report"
+    elif has_road_context or has_accident_kw or has_water_kw or has_jam_kw or has_hazard_kw or has_blockage_kw or has_closure_kw or has_construction_kw or has_fire_kw or has_event_kw:
         cat_match = True
         score = 0.80
         assessment = "Photograph attached corroborates reported roadway condition."
@@ -256,6 +268,22 @@ def _heuristic_media_alignment(
     }
 
 
+def _resolve_video_preview_url(url: str) -> Optional[str]:
+    """Derive a JPEG keyframe URL for Cloudinary-hosted video assets so Vision AI can inspect a frame."""
+    if not url or "/video/upload/" not in url:
+        return None
+    frame_url = url.replace("/video/upload/", "/video/upload/so_1/", 1)
+    return re.sub(r"\.(mp4|webm|ogg|mov|m4v)(\?.*)?$", ".jpg", frame_url, flags=re.IGNORECASE)
+
+
+def _is_video_reference(url: str, mime_type: str = "") -> bool:
+    if mime_type.startswith("video/") or url.startswith("data:video/"):
+        return True
+    if "/video/upload/" in url.lower():
+        return True
+    return bool(re.search(r"\.(mp4|webm|ogg|mov|m4v)(\?|#|$)", url, flags=re.IGNORECASE))
+
+
 def evaluate_media_alignment(
     description: str,
     media_urls: List[str],
@@ -278,14 +306,22 @@ def evaluate_media_alignment(
     image_url = media_urls[0]
     raw_bytes = None
     mime_type = "image/jpeg"
+    is_video = _is_video_reference(image_url)
 
-    # 1. Extract image payload (supporting both data: URIs and remote URLs)
-    if image_url.startswith("data:"):
+    # For Cloudinary videos, inspect a JPEG keyframe first so Pillow & Vision AI work on real frame data
+    inspect_url = _resolve_video_preview_url(image_url) if is_video else None
+    target_fetch_url = inspect_url or image_url
+    if inspect_url:
+        is_video = False
+
+    # 1. Extract image/video payload (supporting both data: URIs and remote URLs)
+    if target_fetch_url.startswith("data:"):
         try:
-            header, b64_data = image_url.split(",", 1)
+            header, b64_data = target_fetch_url.split(",", 1)
             b64_data = b64_data.strip()
-            if "image/" in header:
+            if "image/" in header or "video/" in header:
                 mime_type = header.split(";")[0].replace("data:", "").strip()
+            is_video = _is_video_reference(target_fetch_url, mime_type)
             missing_padding = len(b64_data) % 4
             if missing_padding:
                 b64_data += "=" * (4 - missing_padding)
@@ -308,18 +344,19 @@ def evaluate_media_alignment(
         for attempt in range(2):
             try:
                 resp = requests.get(
-                    image_url,
+                    target_fetch_url,
                     timeout=10,
                     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ITS-Incident-Verifier/1.0"},
                 )
                 if resp.status_code == 200 and resp.content:
                     raw_bytes = resp.content
                     mime_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-                    if not mime_type.startswith("image/"):
+                    is_video = _is_video_reference(target_fetch_url, mime_type)
+                    if not is_video and not mime_type.startswith("image/"):
                         mime_type = "image/jpeg"
                     break
             except Exception as fetch_err:
-                logger.warning("Attempt %d error fetching media %s: %s", attempt + 1, image_url, fetch_err)
+                logger.warning("Attempt %d error fetching media %s: %s", attempt + 1, target_fetch_url, fetch_err)
 
         if not raw_bytes:
             is_valid_remote = any(image_url.startswith(p) for p in ["http://", "https://"])
@@ -332,6 +369,30 @@ def evaluate_media_alignment(
                 return res_fail
 
         b64_data = base64.b64encode(raw_bytes).decode("utf-8")
+
+    # 1b. Non-frame video payloads cannot be parsed by Pillow Image.open or sent as image/jpeg
+    if is_video:
+        if not raw_bytes or len(raw_bytes) < 80:
+            err_dict = {
+                "score": 0.0,
+                "assessment": "Video payload is empty or too small to evaluate.",
+                "detected_scene": "Empty or corrupted video payload",
+                "evidence_quality": "synthetic_or_dummy",
+                "description_consistency": "irrelevant_or_fabricated",
+                "is_real_world_scene": False,
+                "is_traffic_road_context": False,
+                "reasoning": "Video payload size is insufficient for media verification.",
+            }
+            return (0.0, err_dict["assessment"], err_dict) if return_details else (0.0, err_dict["assessment"])
+
+        fb = _heuristic_media_alignment(
+            description,
+            b"",
+            mime_type,
+            category=category,
+            is_remote_url=not image_url.startswith("data:"),
+        )
+        return (fb["score"], fb["assessment"], fb) if return_details else (fb["score"], fb["assessment"])
 
     # 2. Fast Pillow pre-inspection for synthetic flat colors / corrupted files
     if raw_bytes:
@@ -436,15 +497,21 @@ def get_media_alignment_score(description: str, media_urls: List[str], category:
 # Static contextual road rating factor (Task 1 constraint: keep static for every road)
 STATIC_ROAD_RATING = 0.70
 
-# Temporal half-lives (in minutes) per incident category
+# Temporal half-lives (in minutes) per incident category (supports both frontend and legacy names)
 CATEGORY_HALF_LIVES_MINUTES = {
-    "Accident": 180.0,        # 3 hours: clears relatively fast once emergency units arrive
-    "Traffic Jam": 90.0,      # 1.5 hours: congestion dissolves or shifts quickly
-    "Road Hazard": 1440.0,    # 24 hours: debris/potholes persist longer without maintenance
-    "Waterlogging": 480.0,    # 8 hours: drainage or receding flood waters
-    "Road Blockage": 720.0,   # 12 hours: barricades or heavy broken-down vehicles
-    "Road Closure": 720.0,    # 12 hours: civil detour or maintenance closures
-    "Construction": 1440.0,   # 24 hours: multi-day works
+    "Accident": 180.0,               # 3 hours: clears relatively fast once emergency units arrive
+    "Congestion": 90.0,              # 1.5 hours: congestion dissolves or shifts quickly
+    "Traffic Jam": 90.0,             # 1.5 hours (alias)
+    "Pothole / Road Damage": 1440.0, # 24 hours: road surface damage persists without maintenance
+    "Pothole": 1440.0,               # 24 hours (alias)
+    "Road Hazard": 1440.0,           # 24 hours (alias)
+    "Hazard": 1440.0,                # 24 hours (alias)
+    "Waterlogging": 480.0,           # 8 hours: drainage or receding flood waters
+    "Road Blockage": 720.0,          # 12 hours: barricades or heavy broken-down vehicles
+    "Road Closure": 720.0,           # 12 hours: civil detour or maintenance closures
+    "Construction": 1440.0,          # 24 hours: multi-day works
+    "Fire": 120.0,                   # 2 hours: active fire/smoke clears once responders arrive
+    "Local Event": 240.0,            # 4 hours: rallies/processions/gatherings
 }
 DEFAULT_HALF_LIFE_MINUTES = 240.0  # 4 hours baseline
 
@@ -604,3 +671,70 @@ def compute_total_confidence(
     s_final = s_adjusted * t_decay
 
     return int(max(5, min(99, round(s_final))))
+
+
+def reliability_label_for_score(score: float, is_authority: bool = False) -> str:
+    """Return human-readable trust tier label for a reliability score in [1.0, 5.0]."""
+    if is_authority:
+        return "Verified Authority Officer"
+    if score >= 4.5:
+        return "Highly Trusted"
+    if score >= 3.8:
+        return "High Reliability"
+    if score >= 3.0:
+        return "Active Contributor"
+    if score >= 2.0:
+        return "Developing Trust"
+    return "Low Reliability"
+
+
+async def adjust_user_reliability(
+    db,
+    user_id: Optional[str] = None,
+    email: Optional[str] = None,
+    delta: float = 0.0,
+) -> Optional[float]:
+    """Adjust a citizen user's reliability score within [1.0, 5.0] and update their label."""
+    if not delta or (not user_id and not email) or not hasattr(db, "users"):
+        return None
+
+    user_doc = None
+    lookup_queries = []
+    if user_id:
+        lookup_queries.append({"_id": user_id})
+        lookup_queries.append({"id": user_id})
+    if email:
+        lookup_queries.append({"email": email})
+
+    for q in lookup_queries:
+        try:
+            user_doc = await db.users.find_one(q)
+            if user_doc:
+                break
+        except Exception:
+            continue
+
+    if not user_doc:
+        return None
+
+    is_auth = bool(user_doc.get("is_authority")) or str(user_doc.get("role", "")).lower() in (
+        "official", "admin", "authority", "traffic_police", "police", "operator"
+    )
+    if is_auth:
+        return float(user_doc.get("reliability_score", 5.0))
+
+    current_score = float(user_doc.get("reliability_score", 3.0))
+    new_score = round(max(1.0, min(5.0, current_score + float(delta))), 2)
+    new_label = reliability_label_for_score(new_score, is_authority=False)
+
+    filter_q = {"_id": user_doc["_id"]} if "_id" in user_doc else {"id": user_doc.get("id")}
+    try:
+        await db.users.update_one(
+            filter_q,
+            {"$set": {"reliability_score": new_score, "reliability_label": new_label}},
+        )
+    except Exception as exc:
+        logger.warning("Failed to persist reliability score update: %s", exc)
+        return None
+
+    return new_score

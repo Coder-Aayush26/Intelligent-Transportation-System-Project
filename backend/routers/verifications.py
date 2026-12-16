@@ -8,7 +8,7 @@ from ..database import get_db
 from ..schemas import VerificationCreate, VerificationOut
 from ..auth import get_current_user_optional, is_authority_user
 from ..realtime import realtime_manager
-from ..services.confidence import compute_total_confidence
+from ..services.confidence import compute_total_confidence, adjust_user_reliability
 from .incidents import haversine_distance_meters
 
 router = APIRouter(tags=["verifications"])
@@ -89,6 +89,8 @@ async def verify_incident(
     existing_verif = None
     if user_id:
         existing_verif = await db.verifications.find_one({"incident_id": incident_id, "user_id": str(user_id)})
+
+    prev_verdict = existing_verif.get("verdict") if existing_verif else None
 
     if existing_verif:
         doc_id = existing_verif["_id"]
@@ -173,6 +175,25 @@ async def verify_incident(
                 incident_updates["is_active"] = 1
                 incident_updates["resolved_by"] = None
                 incident_updates["resolved_at"] = None
+
+    # Update reporter & voter reliability scores without allowing duplicate farming
+    reporter_uid = inc.get("user_id") or inc.get("reporter_id")
+    reporter_email = inc.get("user_email")
+    is_self_vote = bool(user_id and reporter_uid and str(user_id) == str(reporter_uid))
+
+    if not is_self_vote:
+        verdict_weights = {"confirm": 0.08, "contradict": -0.12, "resolve": 0.0}
+        reporter_delta = verdict_weights.get(payload.verdict, 0.0) - verdict_weights.get(prev_verdict, 0.0)
+
+        if incident_updates.get("status") == "Resolved" and inc.get("status") != "Resolved" and not inc.get("reliability_resolution_rewarded"):
+            incident_updates["reliability_resolution_rewarded"] = True
+            reporter_delta += 0.20 if is_authority else 0.10
+
+        if reporter_delta:
+            await adjust_user_reliability(db, user_id=reporter_uid, email=reporter_email, delta=reporter_delta)
+
+        if not existing_verif and user_id:
+            await adjust_user_reliability(db, user_id=user_id, delta=0.02)
 
     await db.incidents.update_one(
         {"id": incident_id},

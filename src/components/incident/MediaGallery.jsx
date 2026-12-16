@@ -1,3 +1,4 @@
+import { isVideoMediaUrl } from '../../utils/media';
 import './MediaGallery.css';
 
 export default function MediaGallery({ count, mediaUrls = [], authenticity, aiAssessment }) {
@@ -27,7 +28,17 @@ export default function MediaGallery({ count, mediaUrls = [], authenticity, aiAs
         {hasUrls ? (
           mediaUrls.map((url, i) => (
             <div className="media-ph" key={i} style={{ padding: 0, overflow: 'hidden' }}>
-              <img src={url} alt={`Incident media ${i+1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              {isVideoMediaUrl(url) ? (
+                <video
+                  src={url}
+                  controls
+                  playsInline
+                  muted
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              ) : (
+                <img src={url} alt={`Incident media ${i + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              )}
             </div>
           ))
         ) : count > 0 ? (

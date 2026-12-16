@@ -19,6 +19,20 @@ export function AuthProvider({ children }) {
   const _persist = (tok, usr) => {
     setToken(tok);
     setUser(usr);
+    try {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const msg = { type: 'ITS_AUTH_TOKEN', token: tok || null };
+        if (navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage(msg);
+        } else {
+          navigator.serviceWorker.ready
+            .then((reg) => reg?.active?.postMessage(msg))
+            .catch(() => {});
+        }
+      }
+    } catch {
+      // ignore service worker messaging errors
+    }
     if (tok && usr) {
       localStorage.setItem('its_token', tok);
       localStorage.setItem('its_user', JSON.stringify(usr));

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Share2, Check } from 'lucide-react';
 import ConfidenceBar from '../common/ConfidenceBar';
 import { CATEGORY_STYLES } from '../../data/mockData';
+import { isVideoMediaUrl } from '../../utils/media';
 import './IncidentHeader.css';
 
 const TABS = ['Details', 'Reports', 'Media', 'Timeline', 'Verifications'];
@@ -166,7 +167,11 @@ export default function IncidentHeader({ incident }) {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 14 }}>
               {incident.mediaUrls.map((url, i) => (
                 <div key={i} style={{ aspectRatio: 1, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)', background: 'rgba(255,255,255,0.03)' }}>
-                  <img src={url} alt={`Evidence ${i+1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  {isVideoMediaUrl(url) ? (
+                    <video src={url} controls playsInline muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  ) : (
+                    <img src={url} alt={`Evidence ${i + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  )}
                 </div>
               ))}
             </div>

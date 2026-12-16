@@ -3,6 +3,62 @@
  * Handles background Web Push notifications and lockscreen action buttons.
  */
 
+const SW_DB_NAME = 'its-sw-auth';
+const SW_STORE_NAME = 'session';
+
+function openSwDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(SW_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(SW_STORE_NAME)) {
+        req.result.createObjectStore(SW_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function setSwToken(token) {
+  try {
+    const db = await openSwDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SW_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SW_STORE_NAME);
+      if (token) store.put(token, 'token');
+      else store.delete('token');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function getSwToken() {
+  try {
+    const db = await openSwDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(SW_STORE_NAME, 'readonly');
+      const req = tx.objectStore(SW_STORE_NAME).get('token');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'ITS_AUTH_TOKEN') {
+    event.waitUntil(setSwToken(event.data.token || null));
+  }
+});
+
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
@@ -76,14 +132,19 @@ self.addEventListener('notificationclick', (event) => {
     event.waitUntil(
       (async () => {
         try {
+          const token = await getSwToken();
+          const headers = { 'Content-Type': 'application/json' };
+          if (token) {
+            headers['Authorization'] = `Bearer ${token}`;
+          }
           // Cast direct background verification vote to correct endpoint
           await fetch(`/api/incidents/${incidentId}/verify`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
               verdict: 'confirm',
-              user_lat: notifData.lat,
-              user_lng: notifData.lng,
+              user_lat: notifData.lat ?? null,
+              user_lng: notifData.lng ?? null,
               comments: 'Verified directly via lockscreen push alert',
             }),
           });

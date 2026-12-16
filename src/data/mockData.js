@@ -6,11 +6,16 @@
 export const CATEGORY_STYLES = {
   Accident: { color: 'var(--red)', bg: 'var(--red-light)', icon: '⚠' },
   Congestion: { color: 'var(--orange)', bg: 'var(--orange-light)', icon: '🚗' },
+  'Traffic Jam': { color: 'var(--orange)', bg: 'var(--orange-light)', icon: '🚗' },
   Waterlogging: { color: 'var(--blue)', bg: 'var(--blue-light)', icon: '💧' },
   'Road Blockage': { color: 'var(--grey-ic)', bg: 'var(--grey-ic-light)', icon: '🚧' },
+  'Road Closure': { color: 'var(--grey-ic)', bg: 'var(--grey-ic-light)', icon: '⛔' },
   Construction: { color: 'var(--grey-ic)', bg: 'var(--grey-ic-light)', icon: '🏗️' },
+  'Pothole / Road Damage': { color: '#b45309', bg: '#fef3c7', icon: '🕳️' },
+  'Road Hazard': { color: '#b45309', bg: '#fef3c7', icon: '⚠️' },
+  Fire: { color: '#dc2626', bg: '#fee2e2', icon: '🔥' },
   'Local Event': { color: 'var(--green)', bg: 'var(--green-light)', icon: '👥' },
-  Other: { color: 'var(--grey-ic)', bg: 'var(--grey-ic-light)', icon: '🚶' },
+  Other: { color: 'var(--grey-ic)', bg: 'var(--grey-ic-light)', icon: '📍' },
 };
 
 export const INCIDENT_CATEGORIES = [
@@ -118,6 +123,9 @@ export const mapLegend = [
   { label: 'Congestion', color: 'var(--orange)' },
   { label: 'Waterlogging', color: 'var(--blue)' },
   { label: 'Road Blockage', color: 'var(--grey-ic)' },
-  { label: 'Construction', color: '#d1d5db' },
+  { label: 'Construction', color: '#9ca3af' },
+  { label: 'Pothole / Road Damage', color: '#b45309' },
+  { label: 'Fire', color: '#dc2626' },
+  { label: 'Local Event', color: 'var(--green)' },
   { label: 'Other', color: '#d1d5db' },
 ];

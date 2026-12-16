@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { getRealtimeEndpoints } from '../api/client';
 import { registerServiceWorker } from '../services/pushNotification';
 
 const RealtimeContext = createContext(null);
@@ -178,7 +179,8 @@ export function RealtimeProvider({ children }) {
       setTransport('sse');
       setConnectionStatus('connecting');
 
-      const sse = new EventSource('/api/incidents/stream');
+      const { sseUrl } = getRealtimeEndpoints();
+      const sse = new EventSource(sseUrl);
       sseRef.current = sse;
 
       sse.onopen = () => {
@@ -234,8 +236,7 @@ export function RealtimeProvider({ children }) {
       setConnectionStatus('connecting');
       setTransport('websocket');
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/api/ws/incidents`;
+      const { wsUrl } = getRealtimeEndpoints();
 
       let ws;
       try {

@@ -3,6 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { INCIDENT_CATEGORIES } from '../../data/mockData';
 import { apiFetch } from '../../api/client';
 import { useAppLocation } from '../../context/LocationContext';
+import {
+  compressImageFileToDataUrl,
+  captureVideoThumbnailDataUrl,
+  readFileAsDataUrl,
+} from '../../utils/media';
 import Button from '../common/Button';
 import './ReportForm.css';
 
@@ -123,12 +128,15 @@ export default function ReportForm({ onLocationAcquired }) {
 
     try {
       if (file) {
+        const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || 'hb0sukix';
+        const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'its_app_uploads';
+
         try {
           const formData = new FormData();
           formData.append('file', file);
-          formData.append('upload_preset', 'its_app_uploads');
+          formData.append('upload_preset', uploadPreset);
 
-          const uploadRes = await fetch('https://api.cloudinary.com/v1_1/hb0sukix/image/upload', {
+          const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
             method: 'POST',
             body: formData,
           });
@@ -140,23 +148,29 @@ export default function ReportForm({ onLocationAcquired }) {
             }
           }
         } catch (uploadErr) {
-          console.warn('Cloudinary upload error, using local base64 fallback:', uploadErr);
+          console.warn('Cloudinary upload error, using local compressed fallback:', uploadErr);
         }
 
-        // Fallback: If Cloudinary did not supply a URL, encode file to base64 data URL so AI vision always runs
+        // Fallback: Compress image (or extract video frame) before inline base64 encoding so payloads stay compact
         if (uploadedUrls.length === 0) {
-          try {
-            const dataUrl = await new Promise((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result);
-              reader.onerror = reject;
-              reader.readAsDataURL(file);
-            });
+          const isVideoFile = Boolean(file.type && file.type.startsWith('video/'));
+          if (isVideoFile) {
+            const thumbUrl = await captureVideoThumbnailDataUrl(file);
+            if (thumbUrl) {
+              uploadedUrls.push(thumbUrl);
+            } else if (file.size <= 3 * 1024 * 1024) {
+              uploadedUrls.push(await readFileAsDataUrl(file));
+            } else {
+              throw new Error('Video cloud upload unavailable and clip exceeds the 3 MB inline fallback limit. Please upload a photo or shorter clip.');
+            }
+          } else {
+            const dataUrl = await compressImageFileToDataUrl(file);
             if (dataUrl) {
+              if (dataUrl.length > 5 * 1024 * 1024) {
+                throw new Error('Compressed image still exceeds the 5 MB upload limit. Please choose a smaller image.');
+              }
               uploadedUrls.push(dataUrl);
             }
-          } catch (fileErr) {
-            console.warn('Fallback base64 encoding failed:', fileErr);
           }
         }
       }

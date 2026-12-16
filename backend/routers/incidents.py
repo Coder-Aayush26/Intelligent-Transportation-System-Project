@@ -3,7 +3,7 @@ import json
 import math
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,7 +15,7 @@ from ..auth import get_current_user, get_current_user_optional, get_current_auth
 from ..realtime import realtime_manager
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
-from ..services.confidence import compute_total_confidence, evaluate_media_alignment
+from ..services.confidence import compute_total_confidence, evaluate_media_alignment, adjust_user_reliability, _normalize_dt
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -40,14 +40,20 @@ def haversine_distance_meters(lat1: float, lon1: float, lat2: float, lon2: float
 
 # Maximum lifespan (in hours) of active incidents before automatic expiration
 EXPIRY_HOURS_PER_CATEGORY = {
-    "Traffic Jam": 3.0,       # 3 hours without activity -> expired
-    "Accident": 6.0,          # 6 hours without activity -> expired
-    "Waterlogging": 24.0,     # 24 hours without activity -> expired
-    "Road Blockage": 24.0,    # 24 hours without activity -> expired
-    "Road Closure": 48.0,     # 48 hours without activity -> expired
-    "Road Hazard": 48.0,      # 48 hours without activity -> expired
-    "Construction": 72.0,     # 72 hours without activity -> expired
-    "Other": 12.0,            # 12 hours default
+    "Congestion": 3.0,              # 3 hours without activity -> expired
+    "Traffic Jam": 3.0,             # 3 hours (alias)
+    "Accident": 6.0,                # 6 hours without activity -> expired
+    "Fire": 6.0,                    # 6 hours without activity -> expired
+    "Local Event": 8.0,             # 8 hours without activity -> expired
+    "Waterlogging": 24.0,           # 24 hours without activity -> expired
+    "Road Blockage": 24.0,          # 24 hours without activity -> expired
+    "Road Closure": 48.0,           # 48 hours without activity -> expired
+    "Pothole / Road Damage": 48.0,  # 48 hours without activity -> expired
+    "Pothole": 48.0,                # 48 hours (alias)
+    "Road Hazard": 48.0,            # 48 hours (alias)
+    "Hazard": 48.0,                 # 48 hours (alias)
+    "Construction": 72.0,           # 72 hours without activity -> expired
+    "Other": 12.0,                  # 12 hours default
 }
 
 DUPLICATE_DISTANCE_THRESHOLD_METERS = 100.0
@@ -425,6 +431,12 @@ async def create_incident(
 
         await db.incidents.update_one({"id": matched_incident["id"]}, {"$set": update_fields})
         matched_incident.update(update_fields)
+
+        # Reward original reporter when a different user independently corroborates the incident
+        orig_uid = matched_incident.get("user_id") or matched_incident.get("reporter_id")
+        orig_email = matched_incident.get("user_email")
+        if (orig_uid and orig_uid != reporter_user_id) or (orig_email and orig_email != reporter_email):
+            await adjust_user_reliability(db, user_id=orig_uid, email=orig_email, delta=0.10)
 
         # Tier 2: Spatial Web Push Dispatcher for consolidated High/Critical hazards
         if matched_incident.get("severity") in ("Critical", "High"):
@@ -881,7 +893,7 @@ async def get_authority_incidents(
     for inc in incidents:
         verif_cursor = db.verifications.find({"incident_id": inc["id"]})
         verif = await verif_cursor.to_list(length=500)
-        inc["confidence"] = _confidence_from_verifications(verif)
+        inc["confidence"] = _evaluate_incident_confidence(inc, verif)
         result.append(IncidentOut.from_mongo_doc(inc, verif))
 
     return result
@@ -923,11 +935,21 @@ async def update_incident_resolution(
     if payload.is_active is not None:
         update_fields["is_active"] = 1 if payload.is_active else 0
 
+    reporter_uid = inc.get("user_id") or inc.get("reporter_id")
+    reporter_email = inc.get("user_email")
+    prev_status = inc.get("status")
+    if new_status == "Resolved" and prev_status != "Resolved" and not inc.get("reliability_resolution_rewarded"):
+        update_fields["reliability_resolution_rewarded"] = True
+        await adjust_user_reliability(db, user_id=reporter_uid, email=reporter_email, delta=0.20)
+    elif new_status == "False Alarm" and prev_status != "False Alarm" and not inc.get("reliability_false_alarm_penalized"):
+        update_fields["reliability_false_alarm_penalized"] = True
+        await adjust_user_reliability(db, user_id=reporter_uid, email=reporter_email, delta=-0.35)
+
     await db.incidents.update_one({"id": incident_id}, {"$set": update_fields})
 
     updated_inc = await db.incidents.find_one({"id": incident_id})
     verifs = await db.verifications.find({"incident_id": incident_id}).to_list(length=500)
-    updated_inc["confidence"] = _confidence_from_verifications(verifs)
+    updated_inc["confidence"] = _evaluate_incident_confidence(updated_inc, verifs)
 
     out_doc = IncidentOut.from_mongo_doc(updated_inc, verifs)
     try:
@@ -1003,15 +1025,30 @@ KNOWN_CORRIDORS = [
 ]
 
 
+async def _fetch_incidents_within_days(db, days: Optional[int], limit: int = 600) -> List[dict]:
+    """Fetch recent incidents sorted newest-first, optionally filtered to the last N days."""
+    cursor = db.incidents.find({}).sort("reported_at_full", -1).limit(limit)
+    incidents = await cursor.to_list(length=limit)
+    if days is None:
+        return incidents
+
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+    filtered = []
+    for inc in incidents:
+        dt = _normalize_dt(inc.get("reported_at_full") or inc.get("created_at"))
+        if dt is None or dt >= cutoff:
+            filtered.append(inc)
+    return filtered
+
+
 @router.get("/analytics/hotspots")
 @router.get("/analytics/hotspots/")
 async def get_hotspot_analytics(
-    days: int = Query(30, ge=1, le=365),
+    days: int = Query(30, ge=1, le=3650),
     db = Depends(get_db),
 ):
     """Aggregate incident clusters, calculate corridor hazard indices, and provide raw heatmap points for leaflet.heat."""
-    cursor = db.incidents.find({}).sort("reported_at_full", -1).limit(600)
-    incidents = await cursor.to_list(length=600)
+    incidents = await _fetch_incidents_within_days(db, days=days, limit=600)
 
     # 1. Generate Heatmap Points: [lat, lng, intensity]
     heatmap_points = []
@@ -1140,10 +1177,12 @@ async def get_hotspot_analytics(
 
 @router.get("/analytics/trends")
 @router.get("/analytics/trends/")
-async def get_safety_trends(db = Depends(get_db)):
+async def get_safety_trends(
+    days: Optional[int] = Query(None, ge=1, le=3650),
+    db = Depends(get_db),
+):
     """Return historical road safety trend metrics, time-of-day distributions, and resolution performance."""
-    cursor = db.incidents.find({}).sort("reported_at_full", -1).limit(600)
-    incidents = await cursor.to_list(length=600)
+    incidents = await _fetch_incidents_within_days(db, days=days, limit=600)
 
     category_counts: Dict[str, int] = {}
     severity_counts: Dict[str, int] = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0}

@@ -30,7 +30,9 @@ const INCIDENT_CATEGORIES = [
   { key: 'Road Blockage', label: 'Road Blockages & Closures', icon: '🚧' },
   { key: 'Waterlogging', label: 'Waterlogging & Flooding', icon: '🌊' },
   { key: 'Construction', label: 'Construction & Road Work', icon: '🏗️' },
-  { key: 'Hazard', label: 'Potholes & Road Hazards', icon: '⚠️' },
+  { key: 'Pothole / Road Damage', label: 'Potholes & Road Damage', icon: '🕳️' },
+  { key: 'Fire', label: 'Vehicle / Roadway Fire', icon: '🔥' },
+  { key: 'Local Event', label: 'Local Events & Crowds', icon: '👥' },
 ];
 
 export default function SettingsPage() {
@@ -84,7 +86,11 @@ export default function SettingsPage() {
           'Road Blockage': true,
           Waterlogging: true,
           Construction: true,
+          'Pothole / Road Damage': true,
+          Fire: true,
+          'Local Event': true,
           Hazard: true,
+          Other: true,
         },
         locationSharingEnabled: false,
         browserNotificationsEnabled: false,
