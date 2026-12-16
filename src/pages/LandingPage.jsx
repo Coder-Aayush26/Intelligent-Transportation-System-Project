@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { ShieldCheck, Map, Activity, Users, CheckCircle, Search, AlertCircle, Database, Lock, Share2 } from 'lucide-react';
+import { fetchIncidents, fetchSafetyTrends, fetchStats } from '../api/incidents';
 import Button from '../components/common/Button';
 import './LandingPage.css';
 function useParallax() {
@@ -42,31 +43,36 @@ function useParallax() {
   }, []);
 }
 
-/* ── Counter animation on scroll ─────────────────────────────── */
-function useCounter() {
+/* ── Smooth number count-up whenever live numeric value arrives ─ */
+function AnimatedMetric({ value, suffix = '', fallback = '—' }) {
+  const [displayVal, setDisplayVal] = useState(null);
+
   useEffect(() => {
-    const counters = document.querySelectorAll('[data-count]');
-    const obs = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        const el     = entry.target;
-        const target = parseInt(el.dataset.count, 10);
-        const suffix = el.dataset.suffix || '';
-        const dur    = 1600;
-        const start  = performance.now();
-        function frame(now) {
-          const p = Math.min((now - start) / dur, 1);
-          const ease = 1 - Math.pow(1 - p, 3);          // cubic ease-out
-          el.textContent = Math.round(ease * target) + suffix;
-          if (p < 1) requestAnimationFrame(frame);
-        }
-        requestAnimationFrame(frame);
-        obs.unobserve(el);
-      });
-    }, { threshold: 0.5 });
-    counters.forEach((el) => obs.observe(el));
-    return () => obs.disconnect();
-  }, []);
+    if (typeof value !== 'number' || Number.isNaN(value)) return;
+    let rafId = null;
+    const duration = 900;
+    const start = performance.now();
+    const from = 0;
+
+    const tick = (now) => {
+      const p = Math.min((now - start) / duration, 1);
+      const ease = 1 - Math.pow(1 - p, 3);
+      setDisplayVal(Math.round(from + (value - from) * ease));
+      if (p < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId != null) cancelAnimationFrame(rafId);
+    };
+  }, [value]);
+
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return <>{fallback}</>;
+  }
+  return <>{(displayVal ?? value).toLocaleString()}{suffix}</>;
 }
 
 /* ── Scroll-reveal animation ─────────────────────────────────── */
@@ -90,8 +96,67 @@ function useScrollReveal() {
 /* ─────────────────────────────────────────────────────────────── */
 export default function LandingPage() {
   useParallax();
-  useCounter();
   useScrollReveal();
+
+  const [stats, setStats] = useState(null);
+  const [trends, setTrends] = useState(null);
+  const [incidents, setIncidents] = useState([]);
+  const [isLive, setIsLive] = useState(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    Promise.allSettled([fetchStats(), fetchSafetyTrends(), fetchIncidents()])
+      .then(([statsRes, trendsRes, incRes]) => {
+        if (!isMounted) return;
+        let receivedAny = false;
+        if (statsRes.status === 'fulfilled' && statsRes.value) {
+          setStats(statsRes.value);
+          receivedAny = true;
+        }
+        if (trendsRes.status === 'fulfilled' && trendsRes.value) {
+          setTrends(trendsRes.value);
+          receivedAny = true;
+        }
+        if (incRes.status === 'fulfilled' && Array.isArray(incRes.value)) {
+          setIncidents(incRes.value);
+          receivedAny = true;
+        }
+        setIsLive(receivedAny);
+      })
+      .catch(() => {
+        if (isMounted) setIsLive(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const featuredIncident = useMemo(() => {
+    if (!incidents.length) return null;
+    return [...incidents].sort((a, b) => (b.confidence || 0) - (a.confidence || 0))[0];
+  }, [incidents]);
+
+  const tickerItems = useMemo(() => {
+    if (incidents.length > 0) {
+      return incidents.slice(0, 5).map((inc) => {
+        const sev = (inc.severity || '').toLowerCase();
+        const tone = sev === 'critical' || sev === 'high' ? 'r' : sev === 'medium' ? 'o' : 'b';
+        const dot = tone === 'r' ? '🔴' : tone === 'o' ? '🟠' : '🔵';
+        const shortLoc = (inc.location || 'Reported Area').split(',')[0];
+        return {
+          key: inc.id,
+          tone,
+          text: `${dot} ${inc.category} · ${shortLoc} (${inc.confidence ?? 0}% confidence)`,
+        };
+      });
+    }
+    return [
+      { key: 'sync-1', tone: 'b', text: '🔵 Stage-1 Multimodal AI Screening active (≥70% threshold)' },
+      { key: 'sync-2', tone: 'g', text: '🟢 1km proximity-gated community verification enabled' },
+      { key: 'sync-3', tone: 'o', text: '🟠 Real-time WebSocket & Web Push hazard alerts' },
+    ];
+  }, [incidents]);
 
   return (
     <div className="landing">
@@ -145,13 +210,12 @@ export default function LandingPage() {
       {/* ── Live Ticker Marquee ───────────────────────────────── */}
       <div className="ticker-wrap">
         <div className="ticker-content">
-          <span className="ticker-item r">🔴 Accident reported · Ring Road</span> <span className="t-sep">|</span>
-          <span className="ticker-item o">🟠 Congestion · NH-48</span> <span className="t-sep">|</span>
-          <span className="ticker-item g">✅ Waterlogging resolved · MG Road</span> <span className="t-sep">|</span>
-          <span className="ticker-item b">🔵 Hazard reported · 5th Avenue</span> <span className="t-sep">|</span>
-          <span className="ticker-item r">🔴 Accident reported · Ring Road</span> <span className="t-sep">|</span>
-          <span className="ticker-item o">🟠 Congestion · NH-48</span> <span className="t-sep">|</span>
-          <span className="ticker-item g">✅ Waterlogging resolved · MG Road</span>
+          {[...tickerItems, ...tickerItems].map((item, idx) => (
+            <span key={`${item.key}-${idx}`}>
+              <span className={`ticker-item ${item.tone}`}>{item.text}</span>
+              {idx < tickerItems.length * 2 - 1 && <span className="t-sep">|</span>}
+            </span>
+          ))}
         </div>
       </div>
 
@@ -164,7 +228,7 @@ export default function LandingPage() {
         <div className="hero-content">
           <div className="hero-eyebrow">
             <span className="hero-eyebrow-dot" />
-            Live Monitoring Active
+            {isLive ? 'Live Network Telemetry' : 'Real-Time Incident Platform'}
           </div>
 
           <h1 className="hero-h1">
@@ -184,55 +248,82 @@ export default function LandingPage() {
 
           <div className="hero-proof">
             <div className="proof-stat">
-              <div className="proof-stat-val" data-count="12400" data-suffix="+">0+</div>
+              <div className="proof-stat-val">
+                <AnimatedMetric value={stats?.totalActive} />
+              </div>
+              <div className="proof-stat-label">Active Incidents</div>
+            </div>
+            <div className="proof-divider" />
+            <div className="proof-stat">
+              <div className="proof-stat-val">
+                <AnimatedMetric value={trends?.resolved_incidents} />
+              </div>
               <div className="proof-stat-label">Incidents Resolved</div>
             </div>
             <div className="proof-divider" />
             <div className="proof-stat">
-              <div className="proof-stat-val" data-count="98" data-suffix="%">0%</div>
-              <div className="proof-stat-label">Verification Accuracy</div>
-            </div>
-            <div className="proof-divider" />
-            <div className="proof-stat">
-              <div className="proof-stat-val" data-count="34" data-suffix="s">0s</div>
-              <div className="proof-stat-label">Avg. Alert Speed</div>
+              <div className="proof-stat-val">
+                <AnimatedMetric value={stats?.verifiedToday} />
+              </div>
+              <div className="proof-stat-label">Verified Active</div>
             </div>
           </div>
         </div>
 
         <div className="hero-visual">
           <div className="hero-viz">
-            {/* Floating data cards */}
+            {/* Floating data cards driven by live telemetry */}
             <div className="float-card float-card-1">
-              <div className="float-card-title">Confidence Score</div>
-              <div className="float-card-val">92%</div>
-              <div className="float-card-sub">↑ Verified by 6 users</div>
+              <div className="float-card-title">
+                {featuredIncident ? `Top Alert · ${featuredIncident.category}` : 'Confidence Engine'}
+              </div>
+              <div className="float-card-val">
+                {featuredIncident ? `${featuredIncident.confidence}%` : '6-Factor'}
+              </div>
+              <div className="float-card-sub">
+                {featuredIncident
+                  ? `✓ ${featuredIncident.nearbyVerifications || 0} nearby confirms · ${(featuredIncident.location || '').split(',')[0]}`
+                  : 'Media, crowd, reliability & decay'}
+              </div>
             </div>
             <div className="float-card float-card-2">
-              <div className="float-card-title">Active Incidents</div>
-              <div className="float-card-val">24</div>
-              <div className="float-card-sub">↑ 3 new this hour</div>
+              <div className="float-card-title">Reports Today</div>
+              <div className="float-card-val">
+                {stats ? stats.reportsToday : '—'}
+              </div>
+              <div className="float-card-sub">
+                {stats ? `${stats.totalActive} active on map` : 'Syncing live database…'}
+              </div>
             </div>
             <div className="float-card float-card-3">
-              <div className="float-card-title">AI Assessment</div>
-              <div className="float-card-val">Real</div>
-              <div className="float-card-sub">✓ Confirmed</div>
+              <div className="float-card-title">Stage-1 AI Gate</div>
+              <div className="float-card-val">
+                {featuredIncident?.aiAuthenticityScore ? `${featuredIncident.aiAuthenticityScore}%` : '≥ 70%'}
+              </div>
+              <div className="float-card-sub">
+                {featuredIncident?.aiVerified ? '✓ Visual check passed' : 'Required before DB entry'}
+              </div>
             </div>
-            <CommandCentreIllustration />
+            <CommandCentreIllustration
+              incidents={incidents}
+              stats={stats}
+              trends={trends}
+              isLive={isLive}
+            />
           </div>
         </div>
       </section>
 
-      {/* ── Stats Band ──────────────────────────────────────────── */}
+      {/* ── System Architecture & Thresholds Band ─────────────────── */}
       <section className="stats-band">
         {[
-          { val: 3,    suffix: '+',  label: 'Active Incidents Today' },
-          { val: 90,    suffix: '%',  label: 'AI Verification Accuracy' },
-          { val: 100, suffix: '+',  label: 'Total Incidents Resolved' },
-          { val: 37,    suffix: 's',  label: 'Average Alert Latency' },
+          { val: '6-Factor', label: 'Dynamic Confidence Formula' },
+          { val: '≥ 70%',    label: 'Stage-1 AI Screening Gate' },
+          { val: '100 m',    label: 'Duplicate Report Clustering' },
+          { val: '1 km',     label: 'Proximity Voting Radius' },
         ].map((s, i) => (
           <div className={`stats-band-item reveal reveal-delay-${i + 1}`} key={s.label}>
-            <span className="stats-band-val" data-count={s.val} data-suffix={s.suffix}>0{s.suffix}</span>
+            <span className="stats-band-val">{s.val}</span>
             <div className="stats-band-label">{s.label}</div>
           </div>
         ))}
@@ -276,10 +367,10 @@ export default function LandingPage() {
 
             <div className="steps-list">
               {[
-                { n:1, icon: <AlertCircle size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'Report',                  desc:'User submits location, category, severity and optional photo.',                               delay:1 },
-                { n:2, icon: <Search size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'AI Assessment',           desc:'Duplicate check, location validation, initial confidence score assigned.',                   delay:2 },
-                { n:3, icon: <Users size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'Community Verification',  desc:'Nearby users confirm or contradict — confidence rises or falls in real time.',               delay:3 },
-                { n:4, icon: <Map size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'Live Map Update',         desc:'Verified incidents appear with severity markers and push notifications to affected routes.', delay:4 },
+                { n:1, icon: <AlertCircle size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'Report',                  desc:'User submits location, category, severity and photo/video evidence.',                         delay:1 },
+                { n:2, icon: <Search size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'AI Assessment',           desc:'Duplicate check, visual screening (≥70% gate), and initial confidence assigned.',               delay:2 },
+                { n:3, icon: <Users size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'Community Verification',  desc:'Nearby users within 1 km confirm or contradict — confidence updates in real time.',           delay:3 },
+                { n:4, icon: <Map size={20} style={{verticalAlign:'middle', marginRight:6}} />, title:'Live Map Update',         desc:'Verified incidents appear with severity markers and spatial push alerts (≤2 km).',            delay:4 },
               ].map((s) => (
                 <div className={`step-item reveal reveal-delay-${s.delay}`} key={s.n}>
                   <div className="step-num">{s.n}</div>
@@ -292,19 +383,49 @@ export default function LandingPage() {
             </div>
           </div>
 
-          {/* Live pipeline mock */}
+          {/* Live pipeline preview */}
           <div className="how-visual reveal-right">
             <div className="how-visual-card">
               <div className="how-visual-header">
                 <span className="live-dot" />
-                Live Verification Pipeline
+                {featuredIncident ? 'Live Verification Pipeline' : 'Verification Pipeline Walkthrough'}
               </div>
               {[
-                { icon:<AlertCircle size={18} color="#0ea5e9"/>, label:'Incident Reported',           sub:'Ring Road, Near City Mall',  status:'Done',    cls:'status-done'    },
-                { icon:<Search size={18} color="#0ea5e9"/>, label:'AI Duplicate Check',          sub:'No duplicate found',         status:'Done',    cls:'status-done'    },
-                { icon:<CheckCircle size={18} color="#0ea5e9"/>, label:'Location Validation',         sub:'GPS accuracy: 12m',          status:'Active',  cls:'status-active'  },
-                { icon:<Users size={18} color="#0ea5e9"/>, label:'Community Verification',      sub:'Awaiting nearby users…',     status:'Pending', cls:'status-pending' },
-                { icon:<Share2 size={18} color="#0ea5e9"/>, label:'Map Broadcast',               sub:'Will publish when ≥80%',     status:'Pending', cls:'status-pending' },
+                {
+                  icon:<AlertCircle size={18} color="#0ea5e9"/>,
+                  label:'Incident Reported',
+                  sub: featuredIncident ? `${featuredIncident.category} · ${(featuredIncident.location || 'Reported Location').split(',')[0]}` : 'Sample Location · Geotagged report',
+                  status:'Done',
+                  cls:'status-done',
+                },
+                {
+                  icon:<Search size={18} color="#0ea5e9"/>,
+                  label:'Stage-1 AI Screening',
+                  sub: featuredIncident?.aiAuthenticityScore ? `Authenticity score: ${featuredIncident.aiAuthenticityScore}% (≥70% pass)` : 'Visual authenticity ≥70% gate',
+                  status:'Done',
+                  cls:'status-done',
+                },
+                {
+                  icon:<CheckCircle size={18} color="#0ea5e9"/>,
+                  label:'100m Spatial Deduplication',
+                  sub: featuredIncident ? `${featuredIncident.reportCount || 1} corroborated report(s)` : 'Checks active incidents within 100m',
+                  status:'Done',
+                  cls:'status-done',
+                },
+                {
+                  icon:<Users size={18} color="#0ea5e9"/>,
+                  label:'Community Verification (≤1 km)',
+                  sub: featuredIncident ? `${featuredIncident.nearbyVerifications || 0} confirmations · ${featuredIncident.contradictions || 0} contradictions` : 'Proximity-gated commuter consensus',
+                  status:'Active',
+                  cls:'status-active',
+                },
+                {
+                  icon:<Share2 size={18} color="#0ea5e9"/>,
+                  label:'Live Map & Push Broadcast',
+                  sub: featuredIncident ? `Current confidence: ${featuredIncident.confidence}%` : 'Realtime WebSocket + 2km Web Push',
+                  status: featuredIncident && featuredIncident.confidence >= 80 ? 'Done' : 'Active',
+                  cls: featuredIncident && featuredIncident.confidence >= 80 ? 'status-done' : 'status-active',
+                },
               ].map((p, i) => (
                 <div className="pipeline-step" key={i}>
                   <div className="pipeline-icon" style={{ background: 'rgba(56,189,248,0.08)', border: '1px solid rgba(56,189,248,0.15)', display:'flex', alignItems:'center', justifyContent:'center' }}>
@@ -356,7 +477,38 @@ export default function LandingPage() {
    COMMAND CENTRE ILLUSTRATION
    Animated SVG: perspective city map + live data feeds
 ──────────────────────────────────────────────────────────────── */
-function CommandCentreIllustration() {
+function CommandCentreIllustration({ incidents = [], stats = null, trends = null, isLive = false }) {
+  const topBars = useMemo(() => {
+    const colorForCat = (cat) => {
+      if (cat === 'Accident' || cat === 'Fire') return '#dc2626';
+      if (cat === 'Waterlogging') return '#2563eb';
+      return '#ea580c';
+    };
+
+    if (incidents.length > 0) {
+      return incidents.slice(0, 3).map((inc, idx) => {
+        const conf = Math.max(10, Math.min(100, Number(inc.confidence) || 50));
+        const shortLoc = (inc.location || 'Reported').split(',')[0].slice(0, 14);
+        return {
+          y: 334 + idx * 20,
+          w: Math.round((conf / 100) * 168),
+          label: `${inc.category} — ${shortLoc} (${conf}%)`,
+          color: colorForCat(inc.category),
+        };
+      });
+    }
+
+    return [
+      { y: 334, w: 118, label: 'Stage-1 AI Gate (≥70%)', color: '#2563eb' },
+      { y: 354, w: 140, label: '6-Factor Confidence Engine', color: '#7c3aed' },
+      { y: 374, w: 96,  label: '1km Community Consensus', color: '#16a34a' },
+    ];
+  }, [incidents]);
+
+  const reportsTodayText = stats ? String(stats.reportsToday ?? 0) : '—';
+  const highConfBadge = stats ? `${stats.highConfidence ?? 0} ≥80%` : 'Sync';
+  const totalLoggedText = trends ? `${trends.total_incidents ?? 0} total logged` : (isLive ? 'Live database' : 'Syncing telemetry…');
+
   return (
     <svg viewBox="0 0 560 420" fill="none" xmlns="http://www.w3.org/2000/svg" style={{borderRadius:20,overflow:'visible'}}>
       <defs>
@@ -527,13 +679,11 @@ function CommandCentreIllustration() {
       {/* ── Data panel ─────────────────────────────────────── */}
       <g filter="url(#soft-shadow)">
         <rect x="340" y="300" width="192" height="102" rx="14" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1"/>
-        <text x="356" y="323" fontSize="9" fontWeight="700" letterSpacing="1.5" fill="#64748b">LIVE CONFIDENCE</text>
-        {[
-          { y:334, w:130, label:'Accident — Ring Rd',   color:'#dc2626' },
-          { y:354, w:98,  label:'Waterlogging — MG Rd', color:'#2563eb' },
-          { y:374, w:72,  label:'Congestion — NH48',    color:'#ea580c' },
-        ].map((b)=>(
-          <g key={b.label}>
+        <text x="356" y="323" fontSize="9" fontWeight="700" letterSpacing="1.5" fill="#64748b">
+          {incidents.length > 0 ? 'LIVE CONFIDENCE' : 'SYSTEM ENGINE'}
+        </text>
+        {topBars.map((b, idx)=>(
+          <g key={`${idx}-${b.label}`}>
             <rect x="356" y={b.y}    width="168" height="10" rx="5" fill="#f1f5f9"/>
             <rect x="356" y={b.y}    width={b.w}  height="10" rx="5" fill={b.color} opacity="0.85"/>
             <text x="356" y={b.y+22} fontSize="8" fill="#94a3b8">{b.label}</text>
@@ -543,11 +693,11 @@ function CommandCentreIllustration() {
 
       {/* ── Reports card ───────────────────────────────────── */}
       <g filter="url(#soft-shadow)">
-        <rect x="22" y="118" width="118" height="66" rx="12" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1"/>
+        <rect x="22" y="118" width="128" height="66" rx="12" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1"/>
         <text x="36" y="138" fontSize="8.5" fontWeight="700" letterSpacing="1.2" fill="#64748b">REPORTS TODAY</text>
-        <text x="36" y="162" fontSize="24" fontWeight="900" fill="#2563eb">128</text>
-        <text x="80" y="162" fontSize="11" fill="#16a34a" fontWeight="700">↑12%</text>
-        <text x="36" y="177" fontSize="8" fill="#94a3b8">from 98 users</text>
+        <text x="36" y="162" fontSize="24" fontWeight="900" fill="#2563eb">{reportsTodayText}</text>
+        <text x={reportsTodayText.length >= 3 ? 92 : 76} y="162" fontSize="10.5" fill="#16a34a" fontWeight="700">{highConfBadge}</text>
+        <text x="36" y="177" fontSize="8" fill="#94a3b8">{totalLoggedText}</text>
       </g>
 
       {/* Connection lines */}
