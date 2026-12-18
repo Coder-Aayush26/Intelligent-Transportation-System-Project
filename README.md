@@ -1,5 +1,9 @@
 # ITS — Intelligent Transportation Systems
 
+
+https://github.com/user-attachments/assets/f68ab398-65fd-424d-9549-3bc5a9224ea5
+
+
 **Real-time, community-verified road incident intelligence, route-aware hazard alerts, and municipal dispatch coordination.**
 
 ITS combines citizen reporting, two-stage AI + proximity verification, live spatial updates, and an official operations portal into a resilient Progressive Web App backed by FastAPI and MongoDB.
